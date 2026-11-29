@@ -16,7 +16,7 @@ from typing import Any, Sequence
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import InvalidToken
-from sqlalchemy import Boolean, CheckConstraint, DDL, DateTime, ForeignKey, Index, Integer, String, Text, event, or_, select
+from sqlalchemy import Boolean, CheckConstraint, DDL, DateTime, ForeignKey, Index, Integer, String, Text, event, func, or_, select
 from sqlalchemy.orm import Mapped, Session, load_only, mapped_column
 from sqlalchemy.types import JSON
 
@@ -492,9 +492,15 @@ class SourceJournalRepository:
                 start=start, end=end, cutoff=cutoff,
             )
 
-        statement = select(SourceJournalRecord).options(load_only(*[
-            getattr(SourceJournalRecord, column.name) for column in _METADATA_COLUMNS
-        ])).where(
+        rank = func.row_number().over(
+            partition_by=(
+                SourceJournalRecord.stream, SourceJournalRecord.record_id,
+                SourceJournalRecord.observed_start, SourceJournalRecord.observed_end,
+                SourceJournalRecord.source_account_id, SourceJournalRecord.source_account_epoch,
+            ),
+            order_by=(SourceJournalRecord.fetched_at.desc(), SourceJournalRecord.id.desc()),
+        ).label("record_rank")
+        ranked = select(SourceJournalRecord.id, rank).where(
             SourceJournalRecord.user_id == user_id,
             SourceJournalRecord.source == source,
             SourceJournalRecord.source_mode == source_mode,
@@ -506,22 +512,17 @@ class SourceJournalRepository:
                  & (SourceJournalRecord.observed_start >= start)),
             ),
             SourceJournalRecord.fetched_at <= cutoff,
+        ).subquery()
+        statement = select(SourceJournalRecord).options(load_only(*[
+            getattr(SourceJournalRecord, column.name) for column in _METADATA_COLUMNS
+        ])).join(ranked, ranked.c.id == SourceJournalRecord.id).where(
+            ranked.c.record_rank == 1,
         ).order_by(SourceJournalRecord.fetched_at, SourceJournalRecord.id).limit(
             MAX_MANIFEST_RECORDS + 1,
         )
-        rows = list(self.db.scalars(statement))
-        if len(rows) > MAX_MANIFEST_RECORDS:
+        selected = list(self.db.scalars(statement))
+        if len(selected) > MAX_MANIFEST_RECORDS:
             raise JournalError("analysis input manifest exceeds its bounded limit")
-        effective: dict[tuple[Any, ...], SourceJournalRecord] = {}
-        for row in rows:
-            identity = (
-                row.source, row.stream, row.record_id, row.observed_start,
-                row.observed_end, row.source_account_id, row.source_account_epoch,
-            )
-            previous = effective.get(identity)
-            if previous is None or (row.fetched_at, row.id) > (previous.fetched_at, previous.id):
-                effective[identity] = row
-        selected = sorted(effective.values(), key=lambda row: (row.fetched_at, row.id))
         manifest = self._manifest_for_rows(
             user_id, target_date, start_date, end_date, as_of, timezone_name,
             source, source_mode, selected,

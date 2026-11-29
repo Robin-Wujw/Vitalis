@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 
 from vitalis.adapters.persistence.database import _create_engine, init_db
 from vitalis.adapters.persistence import models as orm
+from vitalis.adapters.persistence import source_journal
 from vitalis.adapters.persistence.repositories import HealthRepository
 from vitalis.adapters.persistence.source_journal import (
     CURRENT_PARSER_VERSION,
@@ -514,7 +515,8 @@ def test_bulk_sql_cannot_mutate_raw_and_authorized_user_deletion_cascades(sessio
         assert db.get(SourceJournalRecord, journal_id) is None
 
 
-def test_analysis_manifest_selects_effective_journal_as_of_without_ciphertext(sessions):
+def test_analysis_manifest_selects_effective_journal_as_of_without_ciphertext(sessions, monkeypatch):
+    monkeypatch.setattr(source_journal, "MAX_MANIFEST_RECORDS", 1)
     with sessions.begin() as db:
         _owner(db)
         first = _append(db, _input(record_id="daily_summary:readiness", fetched_at=FETCHED,
@@ -533,6 +535,18 @@ def test_analysis_manifest_selects_effective_journal_as_of_without_ciphertext(se
     assert [item["journal_id"] for item in latest["records"]] == [late.id]
     assert early["projection"]["kind"] == "effective_journal"
     assert "encrypted_payload" not in json.dumps(latest)
+
+
+def test_analysis_manifest_rejects_too_many_distinct_effective_records(sessions, monkeypatch):
+    monkeypatch.setattr(source_journal, "MAX_MANIFEST_RECORDS", 1)
+    with sessions.begin() as db:
+        _owner(db)
+        _append(db, _input(record_id="heart_rate:first"))
+        _append(db, _input(record_id="heart_rate:second"))
+    with sessions() as db, pytest.raises(JournalError, match="analysis input manifest exceeds"):
+        SourceJournalRepository(db).analysis_manifest(
+            "source-owner", DAY, FETCHED, timezone_name="UTC",
+        )
 
 
 def test_analysis_manifest_follows_current_replay_projection_not_retained_late_rows(

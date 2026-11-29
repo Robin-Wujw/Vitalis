@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from sqlalchemy import DateTime, Integer, Text, and_, bindparam, case, cast, delete, exists, func, or_, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from vitalis.application.ports import (
     BrowserLinkClaim,
@@ -4552,8 +4552,9 @@ class HealthRepository:
         self.db.flush()
         return row
 
-    def analysis_run(self, user_id: str, run_id: str):
-        row = self.db.get(orm.AnalysisRun, run_id)
+    def analysis_run(self, user_id: str, run_id: str, *, metadata_only: bool = False):
+        options = (defer(orm.AnalysisRun.input_manifest, raiseload=True),) if metadata_only else ()
+        row = self.db.get(orm.AnalysisRun, run_id, options=options)
         return row if row is not None and row.user_id == user_id else None
 
     def has_later_analysis(self, user_id: str, target: date) -> bool:
@@ -4637,8 +4638,8 @@ class HealthRepository:
         return conditions
 
     @staticmethod
-    def _current_snapshot_query(user_id: str):
-        return (
+    def _current_snapshot_query(user_id: str, *, metadata_only: bool = False):
+        statement = (
             select(orm.AnalysisSnapshot)
             .join(orm.AnalysisRun, orm.AnalysisSnapshot.analysis_run_id == orm.AnalysisRun.id)
             .join(orm.User, orm.User.id == orm.AnalysisRun.user_id)
@@ -4647,6 +4648,7 @@ class HealthRepository:
                 orm.UserProfile.user_id == orm.AnalysisRun.user_id,
             ))
         )
+        return statement.options(defer(orm.AnalysisSnapshot.payload, raiseload=True)) if metadata_only else statement
 
     def create_feedback_link(
         self, user_id: str, token_digest: str, target_date: date, period: str,
@@ -4738,9 +4740,10 @@ class HealthRepository:
         user_id: str,
         profile_type: str,
         period_end: date,
+        *, metadata_only: bool = False,
     ) -> orm.AnalysisSnapshot | None:
         return self.db.execute(
-            self._current_snapshot_query(user_id).where(
+            self._current_snapshot_query(user_id, metadata_only=metadata_only).where(
                 *self._current_snapshot_conditions(user_id, profile_type),
                 orm.AnalysisSnapshot.period_end == period_end,
             ).order_by(
@@ -4755,10 +4758,11 @@ class HealthRepository:
         user_id: str,
         profile_type: str,
         period_end: date,
+        *, metadata_only: bool = False,
     ) -> orm.AnalysisSnapshot | None:
         """Return the newest successful immutable snapshot, even when stale."""
         return self.db.execute(
-            self._current_snapshot_query(user_id).where(
+            self._current_snapshot_query(user_id, metadata_only=metadata_only).where(
                 *self._snapshot_contract_conditions(user_id, profile_type),
                 orm.AnalysisSnapshot.period_end == period_end,
             ).order_by(
@@ -4773,9 +4777,10 @@ class HealthRepository:
         user_id: str,
         profile_type: str,
         target_date: date,
+        *, metadata_only: bool = False,
     ) -> orm.AnalysisSnapshot | None:
         return self.db.execute(
-            self._current_snapshot_query(user_id).where(
+            self._current_snapshot_query(user_id, metadata_only=metadata_only).where(
                 *self._snapshot_contract_conditions(user_id, profile_type),
                 orm.AnalysisRun.target_date == target_date,
                 orm.AnalysisSnapshot.period_end <= target_date,
@@ -4786,6 +4791,12 @@ class HealthRepository:
                 orm.AnalysisSnapshot.id.desc(),
             ).limit(1)
         ).scalars().first()
+
+    def analysis_snapshot_payload(self, user_id: str, snapshot_id: str) -> dict | None:
+        return self.db.scalar(select(orm.AnalysisSnapshot.payload).where(
+            orm.AnalysisSnapshot.user_id == user_id,
+            orm.AnalysisSnapshot.id == snapshot_id,
+        ))
 
     def analysis_snapshot_for_run(
         self, user_id: str, profile_type: str, period_end: date, run_id: str
@@ -4803,10 +4814,11 @@ class HealthRepository:
         user_id: str,
         profile_type: str,
         target_date: date,
+        *, metadata_only: bool = False,
     ) -> orm.AnalysisSnapshot | None:
         """Read a period snapshot produced by the requested analysis target."""
         return self.db.execute(
-            self._current_snapshot_query(user_id).where(
+            self._current_snapshot_query(user_id, metadata_only=metadata_only).where(
                 *self._current_snapshot_conditions(user_id, profile_type),
                 orm.AnalysisRun.target_date == target_date,
                 orm.AnalysisSnapshot.period_end <= target_date,

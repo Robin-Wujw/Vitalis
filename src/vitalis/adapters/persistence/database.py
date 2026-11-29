@@ -12,7 +12,7 @@ from sqlalchemy.pool import StaticPool
 
 from vitalis.config import settings
 
-SCHEMA_REVISION = "2026-11-analysis-manifest-pages"
+SCHEMA_REVISION = "2026-11-compact-analysis-snapshots"
 
 
 class SchemaMismatch(RuntimeError):

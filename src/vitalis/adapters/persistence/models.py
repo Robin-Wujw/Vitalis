@@ -19,6 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
 from .database import Base
+from .snapshot_payload import SnapshotPayload
 
 
 class User(Base):
@@ -942,7 +943,7 @@ class AnalysisSnapshot(Base):
     intelligence_version: Mapped[str] = mapped_column(String(32))
     decision_policy_version: Mapped[str] = mapped_column(String(32))
     evidence_version: Mapped[str] = mapped_column(String(32))
-    payload: Mapped[dict] = mapped_column(JSON)
+    payload: Mapped[dict] = mapped_column(SnapshotPayload())
     generated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 

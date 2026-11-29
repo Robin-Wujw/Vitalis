@@ -79,7 +79,7 @@ def check_delivery_health(*, now: datetime | None = None) -> dict:
             missing_cause = (
                 "worker_not_running" if heartbeat_is_stale(heartbeat_at, current)
                 else "snapshot_unavailable"
-                if repository.latest_analysis_snapshot(user_id, "daily", today) is None
+                if repository.latest_analysis_snapshot(user_id, "daily", today, metadata_only=True) is None
                 else "delivery_not_created"
             )
             candidates = evaluate_alert_candidates(
@@ -110,7 +110,7 @@ def check_delivery_health(*, now: datetime | None = None) -> dict:
                 previous_cause = (
                     "worker_not_running" if heartbeat_is_stale(heartbeat_at, current)
                     else "snapshot_unavailable"
-                    if repository.latest_analysis_snapshot(user_id, "daily", previous_day) is None
+                    if repository.latest_analysis_snapshot(user_id, "daily", previous_day, metadata_only=True) is None
                     else "delivery_not_created"
                 )
                 candidates += evaluate_alert_candidates(

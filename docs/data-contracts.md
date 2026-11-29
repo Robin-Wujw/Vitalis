@@ -2,7 +2,7 @@
 
 [文档中心](README.md) | [当前架构](architecture.md) | [Zepp](zepp.md) | [报告与渠道](reports.md)
 
-本页说明进入分析和对外报告的事实资格。字段的完整类型和版本以[领域模型](../src/vitalis/domain/models.py)、[分析合同](../src/vitalis/intelligence/contracts.py)和运行服务 `/openapi.json` 为准。当前源码为日报 schema `21.0`、周报 `12.0`、月报 `8.0`、intelligence `23.0`、decision policy `12.0`、parser `zepp-parser-v6`、数据库 revision `2026-11-analysis-manifest-pages`；生产版本以运行服务为准。
+本页说明进入分析和对外报告的事实资格。字段的完整类型和版本以[领域模型](../src/vitalis/domain/models.py)、[分析合同](../src/vitalis/intelligence/contracts.py)和运行服务 `/openapi.json` 为准。当前源码为日报 schema `21.0`、周报 `12.0`、月报 `8.0`、intelligence `23.0`、decision policy `12.0`、parser `zepp-parser-v6`、数据库 revision `2026-11-compact-analysis-snapshots`；生产版本以运行服务为准。
 
 ## 事实与来源
 
@@ -15,6 +15,8 @@
 数据集的 `source_mode` 与供应商 `source` 独立：真实、合成和离线回放分别为 `real`、`mock`、`replay`。用户数据集首次声明后不能换模式；改用独立用户或数据库。同步请求冻结模式并纳入幂等身份，执行模式不一致时拒绝请求。报告的 `report_context.source_mode` 来自保存的输入标签，不根据当前配置反推；未标记输入显示 `unknown`。`replay` 标签只表示显式离线输入。当前回放系统保留加密不可变原始响应、payload hash、观测/获取时间、schema/parser 版本和分析输入 manifest；回放写入独立用户数据集，不创建来源凭据、同步尝试或投递意图。回放结果先用 `replay diff` 逐表列出与原用户事实的差异，确认后 `replay apply` 才替换原用户该窗口的事实，并保存被替换的行供 `replay undo` 恢复；操作见[运维](operations.md)。
 
 真实和合成数据的分析输入清单按来源记录、观测窗口和账号代次选取截止时刻可见的最新版本。分析不再限制有效记录总数：每页最多 256 个不可变日志 ID（8 KiB），按获取时间及 ID 排序，直接与分析运行一起写进数据库。运行摘要保存范围、记录数、页数及校验摘要；审计可按运行 ID 和页号读取来源引用，再从原始日志查元数据。不加载或复制原文、不为每份报告生成文件。独立的离线回放请求仍受它自己的窗口、条数和原文体积限制。
+
+分析快照的正文可在原 `payload` JSON 列中按版本无损压缩。仅在压缩有收益且适合有界解压时采用压缩编码，否则保留原生 JSON；两种编码解出的快照合同相同。跑步基线索引路径仍读取相同字段。告警只查快照元数据，报告状态只读取实际选中的那一份正文，不读取分析运行的完整来源清单。
 
 常用单位如下：
 

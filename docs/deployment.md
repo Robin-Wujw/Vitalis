@@ -70,7 +70,7 @@ UV_PROJECT_ENVIRONMENT=<candidate-venv> uv run --locked --extra dev python -m py
 
 ### 当前 schema 与本次新增表
 
-当前 schema 为 `2026-11-analysis-manifest-pages`。从 `2026-11-zepp-query-parity` 升级只新增 `analysis_manifest_pages`，不改原始日志、历史运行或健康记录。先暂停数据库写入者，使用候选环境在同一事务内创建 `AnalysisManifestPage.__table__` 并更新 `vitalis_schema.revision`，随后运行 `check_schema`；反向 DDL 为删除新增表并恢复原 revision。切换前用合成库验证正反向 DDL，保留现库，不创建数据库备份。已确认成功的新分析运行不作为回滚测试数据删除。
+当前 revision 为 `2026-11-compact-analysis-snapshots`。从 `2026-11-analysis-manifest-pages` 升级只改变新写入快照的编码，不改表、索引或历史数据。暂停写入者后用服务用户在事务内更新 `vitalis_schema.revision`，运行候选 `check_schema`；保留现库，不创建数据库备份。记录切换前旧库中的分析运行边界。若回滚，先在停写时用候选的 `decode_snapshot_payload` 将切换后新增的压缩行恢复为原生 JSON，再在同一事务恢复 revision；通过旧版检查后才启动旧服务。验收必须证明回滚不丢失新旧快照，不扫描或改写历史快照来回滚。
 
 日报/周报/月报合同分别为 21.0/12.0/8.0，分析版本23.0、解析版本zepp-parser-v6；旧版本报告不自动冒充已按App结果生成的新快照。只在来源修正和输入范围核对后排分析；尤其不要把旧 `wtlSum` 混口径值直接当正确日负荷重算。刷新需重读 band 的独立融合标记及压力 App 日输出，避免旧错误设备标签与新账户scope并存重复；SEC_HR和ACTIVE_ORIGIN_DATA归档需完成索引、下载、解析和按来源覆盖核对，不把索引当样本。实际验收与剩余边界见[图表验证计划](plan/report-chart-validation.md)。生产 DDL、来源刷新和服务切换只在候选隔离验收及明确部署授权后执行；私密预览使用通知抑制上下文，不额外发送。
 

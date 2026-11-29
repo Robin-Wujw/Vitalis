@@ -2,14 +2,18 @@
 
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
+from time import perf_counter
+import tracemalloc
 from types import SimpleNamespace
+from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
-from sqlalchemy import event, select, update
+from sqlalchemy import event, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
@@ -19,6 +23,8 @@ from vitalis.adapters.persistence import source_journal
 from vitalis.adapters.persistence.repositories import HealthRepository
 from vitalis.adapters.persistence.source_journal import (
     CURRENT_PARSER_VERSION,
+    ANALYSIS_MANIFEST_PAGE_SIZE,
+    AnalysisManifestPage,
     DENSE_RAW_SCHEMA_VERSION,
     JournalError,
     ReplayDataset,
@@ -39,6 +45,8 @@ from vitalis.application.replay import ReplayError, manifest_digest
 from vitalis.application.sync_types import SyncLease
 from vitalis.config import settings
 from vitalis.domain import AuthToken, User
+from vitalis.intelligence.contracts import AnalysisRun, AnalysisRunStatus
+from vitalis.resource_usage import current_rss_mb, peak_rss_mb, reset_peak_rss
 
 
 DAY = date(2026, 9, 1)
@@ -515,38 +523,119 @@ def test_bulk_sql_cannot_mutate_raw_and_authorized_user_deletion_cascades(sessio
         assert db.get(SourceJournalRecord, journal_id) is None
 
 
-def test_analysis_manifest_selects_effective_journal_as_of_without_ciphertext(sessions, monkeypatch):
-    monkeypatch.setattr(source_journal, "MAX_MANIFEST_RECORDS", 1)
+def _saved_analysis_manifest(db, user_id, as_of):
+    repo = HealthRepository(db)
+    run = repo.create_analysis_run(AnalysisRun(
+        id=uuid4().hex, user_id=user_id, target_date=DAY,
+        started_at=as_of, status=AnalysisRunStatus.RUNNING,
+    ))
+    summary = repo.save_analysis_input_manifest(run, as_of, timezone_name="UTC")
+    store = SourceJournalRepository(db)
+    pages = [store.analysis_manifest_page(user_id, run.id, page) for page in range(summary["page_count"])]
+    assert store.analysis_manifest_page("other-owner", run.id, 0) is None
+    assert store.analysis_manifest_page(user_id, run.id, summary["page_count"]) is None
+    return summary, pages
+
+
+def test_analysis_manifest_selects_effective_journal_as_of_without_ciphertext(sessions):
     with sessions.begin() as db:
         _owner(db)
         first = _append(db, _input(record_id="daily_summary:readiness", fetched_at=FETCHED,
                                    payload={"items": [{"date": DAY.isoformat(), "readiness": 45}]}))
         late = _append(db, _input(record_id="daily_summary:readiness", fetched_at=FETCHED + timedelta(days=2),
                                   payload={"items": [{"date": DAY.isoformat(), "readiness": 68}]}))
-    with sessions() as db:
-        store = SourceJournalRepository(db)
-        early = store.analysis_manifest(
-            "source-owner", DAY, FETCHED, timezone_name="UTC",
-        )
-        latest = store.analysis_manifest(
-            "source-owner", DAY, FETCHED + timedelta(days=2), timezone_name="UTC",
-        )
-    assert [item["journal_id"] for item in early["records"]] == [first.id]
-    assert [item["journal_id"] for item in latest["records"]] == [late.id]
+    with sessions.begin() as db:
+        early, early_pages = _saved_analysis_manifest(db, "source-owner", FETCHED)
+        latest, latest_pages = _saved_analysis_manifest(db, "source-owner", FETCHED + timedelta(days=2))
+    assert early["record_count"] == latest["record_count"] == 1
+    assert early_pages == [[first.id]]
+    assert latest_pages == [[late.id]]
     assert early["projection"]["kind"] == "effective_journal"
     assert "encrypted_payload" not in json.dumps(latest)
 
 
-def test_analysis_manifest_rejects_too_many_distinct_effective_records(sessions, monkeypatch):
+def test_analysis_manifest_pages_can_exceed_replay_limit_and_keep_digest(sessions, monkeypatch):
     monkeypatch.setattr(source_journal, "MAX_MANIFEST_RECORDS", 1)
+    monkeypatch.setattr(source_journal, "ANALYSIS_MANIFEST_PAGE_SIZE", 2)
     with sessions.begin() as db:
         _owner(db)
-        _append(db, _input(record_id="heart_rate:first"))
-        _append(db, _input(record_id="heart_rate:second"))
-    with sessions() as db, pytest.raises(JournalError, match="analysis input manifest exceeds"):
-        SourceJournalRepository(db).analysis_manifest(
-            "source-owner", DAY, FETCHED, timezone_name="UTC",
-        )
+        expected = sorted(_append(db, _input(record_id=f"heart_rate:{number}")).id for number in range(5))
+        summary, pages = _saved_analysis_manifest(db, "source-owner", FETCHED)
+        repeated, _ = _saved_analysis_manifest(db, "source-owner", FETCHED)
+    assert [len(page) for page in pages] == [2, 2, 1]
+    assert [journal_id for page in pages for journal_id in page] == expected
+    assert summary["record_count"] == 5
+    assert summary["manifest_hash"] == manifest_digest(summary)
+    assert summary == repeated
+
+
+def test_analysis_manifest_capacity_is_batched_across_the_old_ceiling(sessions):
+    with sessions.begin() as db:
+        _owner(db)
+        template = _append(db, _input())
+        defaults = {
+            column.name: getattr(template, column.name)
+            for column in SourceJournalRecord.__table__.columns
+            if column.name not in {"id", "record_id", "fetched_at"}
+        }
+
+    thresholds = (4999, 5000, 5001, 50_000)
+    seeded = 1
+    for count in thresholds:
+        with sessions.begin() as db:
+            for offset in range(seeded, count, 500):
+                db.execute(insert(SourceJournalRecord.__table__), [
+                    dict(defaults, id=sha256(f"{number}:{version}".encode()).hexdigest(),
+                         record_id=f"synthetic:{number}", fetched_at=(FETCHED - timedelta(seconds=version)).replace(tzinfo=None))
+                    for number in range(offset, min(offset + 500, count)) for version in range(2)
+                ])
+        seeded = count
+        with sessions.begin() as db:
+            repo = HealthRepository(db)
+            run = repo.create_analysis_run(AnalysisRun(
+                id=uuid4().hex, user_id="source-owner", target_date=DAY,
+                started_at=FETCHED, status=AnalysisRunStatus.RUNNING,
+            ))
+            reset_peak_rss()
+            rss_before = current_rss_mb()
+            started = perf_counter()
+            tracemalloc.start()
+            try:
+                summary = repo.save_analysis_input_manifest(run, FETCHED, timezone_name="UTC")
+                _, peak_python = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            held_seconds = perf_counter() - started
+            rss_peak = peak_rss_mb()
+            raw_bytes, largest_page = db.execute(select(
+                func.sum(func.length(AnalysisManifestPage.journal_ids)),
+                func.max(func.length(AnalysisManifestPage.journal_ids)),
+            ).where(AnalysisManifestPage.run_id == run.id)).one()
+        assert summary["record_count"] == count
+        assert summary["page_count"] == (count + ANALYSIS_MANIFEST_PAGE_SIZE - 1) // ANALYSIS_MANIFEST_PAGE_SIZE
+        assert raw_bytes == count * 32
+        assert largest_page <= ANALYSIS_MANIFEST_PAGE_SIZE * 32
+        assert peak_python < 2 * 1024 * 1024
+        print(f"effective={count} pages={summary['page_count']} payload_bytes={raw_bytes} "
+              f"python_peak_kib={peak_python // 1024} rss_before_mib={rss_before} "
+              f"rss_peak_mib={rss_peak} selection_and_write_s={held_seconds:.3f}")
+
+
+def test_analysis_manifest_pages_roll_back_and_follow_run_deletion(sessions):
+    with sessions.begin() as db:
+        _owner(db)
+        _append(db, _input())
+    with sessions() as db:
+        _saved_analysis_manifest(db, "source-owner", FETCHED)
+        db.rollback()
+    with sessions.begin() as db:
+        assert db.scalar(select(func.count()).select_from(AnalysisManifestPage)) == 0
+        _saved_analysis_manifest(db, "source-owner", FETCHED)
+    with sessions.begin() as db:
+        assert db.scalar(select(func.count()).select_from(AnalysisManifestPage)) == 1
+        HealthRepository(db).delete_for_user("source-owner")
+    with sessions() as db:
+        assert db.scalar(select(func.count()).select_from(AnalysisManifestPage)) == 0
 
 
 def test_analysis_manifest_follows_current_replay_projection_not_retained_late_rows(
@@ -556,24 +645,20 @@ def test_analysis_manifest_follows_current_replay_projection_not_retained_late_r
     early = deepcopy(fixture)
     early["as_of"] = "2026-09-02T03:00:00Z"
     replay_fixture(early, "manifest-replay", session_factory=sessions)
-    with sessions() as db:
-        early_manifest = SourceJournalRepository(db).analysis_manifest(
-            "manifest-replay", DAY, datetime(2026, 9, 5, tzinfo=timezone.utc),
-            timezone_name="UTC",
-        )
+    as_of = datetime(2026, 9, 5, tzinfo=timezone.utc)
+    with sessions.begin() as db:
+        early_manifest, early_pages = _saved_analysis_manifest(db, "manifest-replay", as_of)
+        early_ids = {journal_id for page in early_pages for journal_id in page}
     assert early_manifest["projection"]["kind"] == "replay_run"
     assert early_manifest["projection"]["state"] == "current"
     assert early_manifest["selection"]["as_of"] == early["as_of"]
-    assert all(item["fetched_at"] <= early["as_of"] for item in early_manifest["records"])
 
     replay_fixture(fixture, "manifest-replay", session_factory=sessions)
-    with sessions() as db:
-        latest_manifest = SourceJournalRepository(db).analysis_manifest(
-            "manifest-replay", DAY, datetime(2026, 9, 5, tzinfo=timezone.utc),
-            timezone_name="UTC",
-        )
+    with sessions.begin() as db:
+        latest_manifest, latest_pages = _saved_analysis_manifest(db, "manifest-replay", as_of)
+        latest_ids = {journal_id for page in latest_pages for journal_id in page}
     assert latest_manifest["selection"]["as_of"] == fixture["as_of"]
-    assert any(item["fetched_at"] > early["as_of"] for item in latest_manifest["records"])
+    assert latest_ids > early_ids
 
 
 def test_manifest_digest_is_reproducible_and_query_never_loads_ciphertext(sessions):

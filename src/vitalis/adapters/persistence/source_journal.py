@@ -12,11 +12,11 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import json
-from typing import Any, Sequence
+from typing import Any, Iterable, Iterator, Sequence
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import InvalidToken
-from sqlalchemy import Boolean, CheckConstraint, DDL, DateTime, ForeignKey, Index, Integer, String, Text, event, func, or_, select
+from sqlalchemy import Boolean, CheckConstraint, DDL, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, event, func, insert, or_, select
 from sqlalchemy.orm import Mapped, Session, load_only, mapped_column
 from sqlalchemy.types import JSON
 
@@ -34,6 +34,9 @@ STREAM_JOURNAL_PREFIX = "fernet:stream:v1:"
 STREAM_JOURNAL_CHUNK_BYTES = 64 * 1024
 CURRENT_PARSER_VERSION = "zepp-parser-v6"
 MANIFEST_VERSION = "source-input-manifest-v1"
+ANALYSIS_MANIFEST_VERSION = "analysis-input-pages-v1"
+ANALYSIS_MANIFEST_PAGE_SIZE = 256
+JOURNAL_ID_BYTES = 32
 MAX_MANIFEST_DAYS = 730
 MAX_MANIFEST_RECORDS = 5_000
 MAX_PAYLOAD_BYTES = 32 * 1024 * 1024
@@ -93,6 +96,22 @@ class SourceJournalRecord(Base):
     origin_journal_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     origin_source_mode: Mapped[str] = mapped_column(String(16), nullable=False)
     encrypted_payload: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class AnalysisManifestPage(Base):
+    __tablename__ = "analysis_manifest_pages"
+    __table_args__ = (
+        CheckConstraint("page_number >= 0", name="ck_analysis_manifest_page_number"),
+        CheckConstraint(
+            f"length(journal_ids) BETWEEN {JOURNAL_ID_BYTES} AND {ANALYSIS_MANIFEST_PAGE_SIZE * JOURNAL_ID_BYTES} "
+            f"AND length(journal_ids) % {JOURNAL_ID_BYTES} = 0",
+            name="ck_analysis_manifest_page_length",
+        ),
+    )
+
+    run_id: Mapped[str] = mapped_column(ForeignKey("analysis_runs.id", ondelete="CASCADE"), primary_key=True)
+    page_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    journal_ids: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
 
 
 class ReplayDataset(Base):
@@ -451,24 +470,15 @@ class SourceJournalRepository:
 
     def analysis_manifest(
         self,
-        user_id: str,
-        target_date: date,
+        run: orm.AnalysisRun,
         as_of: datetime,
         *,
         timezone_name: str,
         lookback_days: int = 179,
         source: str = "zepp",
-        source_mode: str | None = None,
     ) -> dict[str, Any]:
-        """Return the metadata for the projection actually feeding an analysis.
-
-        A plain journal window is not sufficient for replay users: immutable
-        rows from a later replay, or late rows excluded by an earlier replay,
-        remain in the journal. A replay target therefore resolves only the
-        dataset's current completed run and maps its origin IDs to the target's
-        copied rows. Live/mock datasets use the latest fetched response for
-        each stable source record identity. No payload or ciphertext is read.
-        """
+        """Freeze the ordered source references in bounded pages in the caller's transaction."""
+        user_id, target_date = run.user_id, run.target_date
         if type(target_date) is not date:
             raise JournalError("analysis manifest requires one civil target date")
         if type(lookback_days) is not int or not 0 <= lookback_days <= MAX_MANIFEST_DAYS - 1:
@@ -479,19 +489,34 @@ class SourceJournalRepository:
             start_date, end_date, as_of, timezone_name, MAX_MANIFEST_RECORDS, None,
         )
         owner = self.db.get(orm.User, user_id)
-        if source_mode is None:
-            source_mode = owner.source_mode if owner is not None else None
-        if source_mode not in _MODES:
-            raise JournalError("analysis manifest source mode is not explicitly bound")
-        if owner is None or owner.source_mode != source_mode:
-            raise JournalError("analysis manifest source mode is not bound to its owner")
+        if owner is None:
+            raise JournalError("analysis manifest owner is missing")
+        source_mode = owner.source_mode
+        projection = {
+            "kind": "effective_journal" if source_mode else "unbound",
+            "selection_rule": "latest_fetched_at_per_source_stream_record_window_account_epoch",
+        }
         if source_mode == "replay":
-            return self._replay_analysis_manifest(
-                user_id, target_date, start_date, end_date, as_of,
-                timezone_name=timezone_name, source=source,
-                start=start, end=end, cutoff=cutoff,
+            as_of, projection, replay_ids = self._replay_analysis_ids(
+                user_id, as_of, source=source, start=start, end=end,
             )
+            batches = (replay_ids[offset:offset + ANALYSIS_MANIFEST_PAGE_SIZE]
+                       for offset in range(0, len(replay_ids), ANALYSIS_MANIFEST_PAGE_SIZE))
+        elif source_mode:
+            batches = self._live_analysis_batches(
+                user_id, source, source_mode, start, end, cutoff,
+            )
+        else:
+            batches = iter(())
+        return self._save_analysis_pages(run, {
+            "user_id": user_id, "target_date": target_date.isoformat(),
+            "start_date": start_date.isoformat(), "end_date": end_date.isoformat(), "as_of": _iso(as_of),
+            "timezone": timezone_name, "source": source, "source_mode": source_mode,
+        }, projection, batches)
 
+    def _live_analysis_batches(
+        self, user_id: str, source: str, source_mode: str, start: datetime, end: datetime, cutoff: datetime,
+    ) -> Iterator[Sequence[str]]:
         rank = func.row_number().over(
             partition_by=(
                 SourceJournalRecord.stream, SourceJournalRecord.record_id,
@@ -500,7 +525,7 @@ class SourceJournalRepository:
             ),
             order_by=(SourceJournalRecord.fetched_at.desc(), SourceJournalRecord.id.desc()),
         ).label("record_rank")
-        ranked = select(SourceJournalRecord.id, rank).where(
+        ranked = select(SourceJournalRecord.id, SourceJournalRecord.fetched_at, rank).where(
             SourceJournalRecord.user_id == user_id,
             SourceJournalRecord.source == source,
             SourceJournalRecord.source_mode == source_mode,
@@ -513,48 +538,62 @@ class SourceJournalRepository:
             ),
             SourceJournalRecord.fetched_at <= cutoff,
         ).subquery()
-        statement = select(SourceJournalRecord).options(load_only(*[
-            getattr(SourceJournalRecord, column.name) for column in _METADATA_COLUMNS
-        ])).join(ranked, ranked.c.id == SourceJournalRecord.id).where(
+        statement = select(ranked.c.id).where(
             ranked.c.record_rank == 1,
-        ).order_by(SourceJournalRecord.fetched_at, SourceJournalRecord.id).limit(
-            MAX_MANIFEST_RECORDS + 1,
-        )
-        selected = list(self.db.scalars(statement))
-        if len(selected) > MAX_MANIFEST_RECORDS:
-            raise JournalError("analysis input manifest exceeds its bounded limit")
-        manifest = self._manifest_for_rows(
-            user_id, target_date, start_date, end_date, as_of, timezone_name,
-            source, source_mode, selected,
-            projection={
-                "kind": "effective_journal",
-                "selection_rule": "latest_fetched_at_per_source_stream_record_window_account_epoch",
-            },
-        )
+        ).order_by(ranked.c.fetched_at, ranked.c.id).execution_options(yield_per=ANALYSIS_MANIFEST_PAGE_SIZE)
+        result = self.db.scalars(statement)
+        try:
+            yield from result.partitions()
+        finally:
+            result.close()
+
+    def _save_analysis_pages(
+        self, run: orm.AnalysisRun, selection: dict[str, Any], projection: dict[str, Any],
+        batches: Iterable[Sequence[str]],
+    ) -> dict[str, Any]:
+        manifest = {
+            "schema_version": ANALYSIS_MANIFEST_VERSION,
+            "selection": selection,
+            "projection": projection,
+        }
+        ids_digest = hashlib.sha256()
+        count = page_count = 0
+        for batch in batches:
+            encoded = b"".join(bytes.fromhex(journal_id) for journal_id in batch)
+            if not 0 < len(batch) <= ANALYSIS_MANIFEST_PAGE_SIZE or len(encoded) != len(batch) * JOURNAL_ID_BYTES:
+                raise JournalError("invalid analysis manifest page")
+            ids_digest.update(encoded)
+            self.db.execute(insert(AnalysisManifestPage.__table__).values(
+                run_id=run.id, page_number=page_count, journal_ids=encoded,
+            ))
+            count += len(batch)
+            page_count += 1
+        manifest.update(record_count=count, page_count=page_count, journal_ids_hash=ids_digest.hexdigest())
+        manifest["manifest_hash"] = manifest_digest(manifest)
+        run.input_manifest = manifest
+        run.input_manifest_hash = manifest["manifest_hash"]
         return manifest
 
-    def _replay_analysis_manifest(
-        self,
-        user_id: str,
-        target_date: date,
-        start_date: date,
-        end_date: date,
-        as_of: datetime,
-        *,
-        timezone_name: str,
-        source: str,
-        start: datetime,
-        end: datetime,
-        cutoff: datetime,
-    ) -> dict[str, Any]:
+    def analysis_manifest_page(self, user_id: str, run_id: str, page_number: int) -> list[str] | None:
+        encoded = self.db.scalar(select(AnalysisManifestPage.journal_ids).join(
+            orm.AnalysisRun, orm.AnalysisRun.id == AnalysisManifestPage.run_id,
+        ).where(
+            orm.AnalysisRun.user_id == user_id, AnalysisManifestPage.run_id == run_id,
+            AnalysisManifestPage.page_number == page_number,
+        ))
+        if encoded is None:
+            return None
+        if not 0 < len(encoded) <= ANALYSIS_MANIFEST_PAGE_SIZE * JOURNAL_ID_BYTES or len(encoded) % JOURNAL_ID_BYTES:
+            raise JournalError("invalid stored analysis manifest page")
+        return [encoded[offset:offset + JOURNAL_ID_BYTES].hex() for offset in range(0, len(encoded), JOURNAL_ID_BYTES)]
+
+    def _replay_analysis_ids(
+        self, user_id: str, as_of: datetime, *, source: str, start: datetime, end: datetime,
+    ) -> tuple[datetime, dict[str, Any], list[str]]:
         dataset = self.db.get(ReplayDataset, user_id)
         run = self.db.get(SourceReplayRun, dataset.current_run_id) if dataset and dataset.current_run_id else None
         if run is None:
-            return self._manifest_for_rows(
-                user_id, target_date, start_date, end_date, as_of, timezone_name,
-                source, "replay", [],
-                projection={"kind": "replay_run", "state": "missing", "run_id": None},
-            )
+            return as_of, {"kind": "replay_run", "state": "missing", "run_id": None}, []
         selection = run.input_manifest.get("selection") if isinstance(run.input_manifest, dict) else None
         run_as_of = _manifest_time(selection.get("as_of")) if isinstance(selection, dict) else None
         if run_as_of is None:
@@ -587,52 +626,13 @@ class SourceJournalRepository:
                 SourceJournalRecord.source_mode == "replay",
                 SourceJournalRecord.origin_journal_id.in_(origin_ids) if origin_ids else False,
             )
-        rows = [row for row in self.db.scalars(statement) if _row_overlaps(row, start, end)]
-        rows.sort(key=lambda row: (row.fetched_at, row.id))
-        actual_as_of = _manifest_time(selection.get("as_of"))
-        manifest = self._manifest_for_rows(
-            user_id, target_date, start_date, end_date, actual_as_of, timezone_name,
-            source, "replay", rows,
-            projection={
-                "kind": "replay_run", "state": "current", "run_id": run.id,
-                "parser_version": run.parser_version,
-                "source_manifest_hash": run.manifest_hash,
-            },
-        )
-        return manifest
-
-    def _manifest_for_rows(
-        self,
-        user_id: str,
-        target_date: date,
-        start_date: date,
-        end_date: date,
-        as_of: datetime,
-        timezone_name: str,
-        source: str,
-        source_mode: str,
-        rows: Sequence[SourceJournalRecord],
-        *,
-        projection: dict[str, Any],
-    ) -> dict[str, Any]:
-        manifest = {
-            "schema_version": MANIFEST_VERSION,
-            "selection": {
-                "user_id": user_id,
-                "target_date": target_date.isoformat(),
-                "start_date": start_date.isoformat(),
-                "end_date": end_date.isoformat(),
-                "as_of": _iso(as_of),
-                "timezone": timezone_name,
-                "source": source,
-                "source_mode": source_mode,
-                "journal_ids": [row.id for row in rows],
-            },
-            "records": [self.metadata(row) for row in rows],
-            "projection": projection,
-        }
-        manifest["manifest_hash"] = manifest_digest(manifest)
-        return manifest
+        selected = [row.id for row in self.db.scalars(statement.order_by(
+            SourceJournalRecord.fetched_at, SourceJournalRecord.id,
+        )) if _row_overlaps(row, start, end)]
+        return run_as_of, {
+            "kind": "replay_run", "state": "current", "run_id": run.id,
+            "parser_version": run.parser_version, "source_manifest_hash": run.manifest_hash,
+        }, selected
 
 
 def payload_hash(payload: Any) -> str:

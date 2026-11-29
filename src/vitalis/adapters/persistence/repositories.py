@@ -4504,26 +4504,13 @@ class HealthRepository:
 
     # ---- 分析运行、不可变快照与主观反馈 ----
 
-    def analysis_input_manifest(
-        self, user_id: str, target_date: date, as_of: datetime, *, timezone_name: str,
+    def save_analysis_input_manifest(
+        self, row: orm.AnalysisRun, as_of: datetime, *, timezone_name: str,
     ) -> dict:
-        """Return the bounded, metadata-only source manifest for one analysis."""
+        """Persist ordered source references and return the compact manifest summary."""
         from .source_journal import SourceJournalRepository
 
-        mode = self.source_mode(user_id)
-        journal = SourceJournalRepository(self.db)
-        if mode in {"real", "mock", "replay"}:
-            return journal.analysis_manifest(
-                user_id, target_date, as_of,
-                timezone_name=timezone_name, source="zepp", source_mode=mode,
-            )
-        return journal.input_manifest(
-            user_id,
-            start_date=target_date - timedelta(days=179),
-            end_date=target_date,
-            as_of=as_of,
-            source="zepp", source_mode=None, timezone_name=timezone_name,
-        )
+        return SourceJournalRepository(self.db).analysis_manifest(row, as_of, timezone_name=timezone_name)
 
     def create_analysis_run(self, run, *, execution_context: dict | None = None) -> orm.AnalysisRun:
         row = orm.AnalysisRun(

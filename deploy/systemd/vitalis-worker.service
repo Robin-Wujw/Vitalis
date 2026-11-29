@@ -10,7 +10,9 @@ Group=vitalis
 StateDirectory=vitalis
 WorkingDirectory=/var/lib/vitalis
 EnvironmentFile=/etc/vitalis/vitalis.env
-Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONUNBUFFERED=1 TMPDIR=/var/cache/vitalis-spool
+CacheDirectory=vitalis-spool
+CacheDirectoryMode=0700
 ExecStart=/opt/vitalis/.venv/bin/vitalis worker
 Restart=on-failure
 RestartSec=5

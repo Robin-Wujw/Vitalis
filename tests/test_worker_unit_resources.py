@@ -25,6 +25,17 @@ def test_api_unit_does_not_set_obsolete_scheduler_override():
     assert "VITALIS_NO_SCHEDULER" not in unit.read_text(encoding="utf-8")
 
 
+def test_spool_cleanup_is_limited_to_private_worker_cache():
+    root = Path(__file__).resolve().parents[1] / "deploy"
+    config = ConfigParser(interpolation=None)
+    assert config.read(root / "systemd" / "vitalis-worker.service", encoding="utf-8")
+    assert config.get("Service", "CacheDirectory") == "vitalis-spool"
+    assert config.get("Service", "CacheDirectoryMode") == "0700"
+    assert "TMPDIR=/var/cache/vitalis-spool" in config.get("Service", "Environment").split()
+    rule = (root / "tmpfiles.d" / "vitalis-spool.conf").read_text(encoding="utf-8").split()
+    assert rule == ["d", "/var/cache/vitalis-spool", "0700", "vitalis", "vitalis", "1d", "-"]
+
+
 def test_service_units_share_nonroot_state_and_canonical_cli():
     root = Path(__file__).resolve().parents[1] / "deploy" / "systemd"
     for name, command in (

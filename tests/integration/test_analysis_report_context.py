@@ -39,6 +39,9 @@ def test_all_saved_periods_include_qualified_public_analysis_context():
         assert {item["day_offset"] for item in summary["window_summaries"]} == {0, 1, 2, 3}
         assert all(item["observed"] == 0 for item in summary["window_summaries"])
     assert result.run.input_manifest
+    assert result.run.input_manifest["schema_version"] == "analysis-input-pages-v1"
+    assert result.run.input_manifest["record_count"] == 0
+    assert "records" not in result.run.input_manifest
     assert len(result.run.input_manifest_hash) == 64
     with session_scope() as db:
         row = HealthRepository(db).analysis_run(user_id, result.run.id)

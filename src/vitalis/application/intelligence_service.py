@@ -201,11 +201,11 @@ class IntelligenceCommand:
                     self._catalog_revision,
                     installed_analysis_rules_digest(),
                 )
-                run.input_manifest = repo.analysis_input_manifest(
-                    user_id, target, run.started_at, timezone_name=self._timezone,
+                row = repo.create_analysis_run(run, execution_context=execution_context)
+                run.input_manifest = repo.save_analysis_input_manifest(
+                    row, run.started_at, timezone_name=self._timezone,
                 )
                 run.input_manifest_hash = str(run.input_manifest.get("manifest_hash") or "")
-                repo.create_analysis_run(run, execution_context=execution_context)
                 if job_claim is not None and not job_repository.attach_run(
                     uow.transaction, job_claim, run.id
                 ):

@@ -70,7 +70,7 @@ UV_PROJECT_ENVIRONMENT=<candidate-venv> uv run --locked --extra dev python -m py
 
 ### 当前 schema 与本次新增表
 
-当前使用 `2026-11-zepp-query-parity` schema。2026-11-11 相对 `2026-11-vendor-report-sources` 新增 `source_snapshots`（清洗后的 Zepp profile/devices、获取时间和原文引用）与 `pai_revisions`（每来源每日整条PAI上传版本，防止撤回字段复活）。体成分与压力使用现有事实表，运动详情与活动扩展使用现有 JSON。本次已保留现库完成加表，没有创建数据库备份；结构副本验证了正反向 DDL、新表外键和其余结构不变。此后的同 schema 候选直接保留现库，不重复 DDL。元信息不覆盖本人确认的 profile，不改变报告内容。
+当前 schema 为 `2026-11-analysis-manifest-pages`。从 `2026-11-zepp-query-parity` 升级只新增 `analysis_manifest_pages`，不改原始日志、历史运行或健康记录。先暂停数据库写入者，使用候选环境在同一事务内创建 `AnalysisManifestPage.__table__` 并更新 `vitalis_schema.revision`，随后运行 `check_schema`；反向 DDL 为删除新增表并恢复原 revision。切换前用合成库验证正反向 DDL，保留现库，不创建数据库备份。已确认成功的新分析运行不作为回滚测试数据删除。
 
 日报/周报/月报合同分别为 21.0/12.0/8.0，分析版本23.0、解析版本zepp-parser-v6；旧版本报告不自动冒充已按App结果生成的新快照。只在来源修正和输入范围核对后排分析；尤其不要把旧 `wtlSum` 混口径值直接当正确日负荷重算。刷新需重读 band 的独立融合标记及压力 App 日输出，避免旧错误设备标签与新账户scope并存重复；SEC_HR和ACTIVE_ORIGIN_DATA归档需完成索引、下载、解析和按来源覆盖核对，不把索引当样本。实际验收与剩余边界见[图表验证计划](plan/report-chart-validation.md)。生产 DDL、来源刷新和服务切换只在候选隔离验收及明确部署授权后执行；私密预览使用通知抑制上下文，不额外发送。
 
@@ -118,6 +118,8 @@ ExecStart=/opt/vitalis/venvs/<candidate_sha>/bin/vitalis alerts check
 ```
 
 告警检查是 oneshot service 加 timer（`deploy/systemd/vitalis-alerts.service`、`vitalis-alerts.timer`），首次部署时从模板安装并 `systemctl enable vitalis-alerts.timer`，之后每次发布和 API、worker 一起切换 `ExecStart`。
+
+同步 worker 更新 `CacheDirectory` 和 `TMPDIR` 配置时，将 `deploy/tmpfiles.d/vitalis-spool.conf` 安装到 `/etc/tmpfiles.d/`。确认 `systemd-tmpfiles-clean.timer` 正在运行、缓存目录在磁盘文件系统上且权限为 `0700`；不要扩大清理路径。
 
 如果部署使用 `uvicorn` 启动 API，保留已经验证的绑定地址、端口和日志参数。相对数据库路径按实际 `WorkingDirectory` 解释。用户数据仍位于私密数据目录，环境文件与加密密钥保留在原位置。
 

@@ -317,7 +317,6 @@ class IntelligenceCommand:
             personal_model = computed.personal_model
             open_health_bundle = computed.open_health_insights
             morning_briefing = computed.morning_briefing
-            del computed
             response_profile = TrainingResponseProfile(
                 analysis_run_id=run.id,
                 user_id=user_id,
@@ -365,7 +364,6 @@ class IntelligenceCommand:
                         tuple(EVIDENCE_REFS),
                         open_health_bundle,
                     )
-                del trace, raw
                 repo.save_recommendation(recommendation)
                 self._save_snapshot(repo, run.id, daily, "daily", target, target)
                 self._save_snapshot(
@@ -558,12 +556,12 @@ class IntelligenceQuery:
         with self._uow_factory() as uow:
             repo = uow.repository
             if profile_type == "daily":
-                current = repo.latest_analysis_snapshot(user_id, profile_type, target, metadata_only=True)
-                last_good = repo.latest_good_analysis_snapshot(user_id, profile_type, target, metadata_only=True)
+                current = repo.latest_analysis_snapshot(user_id, profile_type, target)
+                last_good = repo.latest_good_analysis_snapshot(user_id, profile_type, target)
             else:
-                current = repo.latest_analysis_snapshot_for_target(user_id, profile_type, target, metadata_only=True)
+                current = repo.latest_analysis_snapshot_for_target(user_id, profile_type, target)
                 last_good = repo.latest_good_analysis_snapshot_for_target(
-                    user_id, profile_type, target, metadata_only=True,
+                    user_id, profile_type, target
                 )
             selected = last_good or current
             current_exists = (
@@ -572,7 +570,7 @@ class IntelligenceQuery:
                 and selected.analysis_run_id == current.analysis_run_id
             )
             good_meta = self._snapshot_metadata(selected) if selected else None
-            good_run = repo.analysis_run(user_id, selected.analysis_run_id, metadata_only=True) if selected else None
+            good_run = repo.analysis_run(user_id, selected.analysis_run_id) if selected else None
             jobs = [
                 item for item in repo.analysis_jobs_for_target(user_id, target)
                 if item.status in {"queued", "running", "failed"} and (
@@ -593,7 +591,7 @@ class IntelligenceQuery:
                 (item.stale_since for item in jobs if item.stale_since is not None),
                 default=None,
             )
-            payload = (repo.analysis_snapshot_payload(user_id, selected.id) or {}) if selected else {}
+            payload = dict(selected.payload or {}) if selected else {}
             failure_code = None
             if job is not None and job.status == "failed":
                 failure_code = (

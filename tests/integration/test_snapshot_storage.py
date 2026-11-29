@@ -48,6 +48,8 @@ def test_snapshot_metadata_queries_do_not_load_bodies():
         row = repo.latest_analysis_snapshot(owner, "daily", DAY, metadata_only=True)
         assert row.analysis_run_id == result.run.id
         assert "payload" in inspect(row).unloaded
+    with session_scope() as db:
+        repo = HealthRepository(db)
         assert repo.latest_analysis_snapshot(owner, "daily", DAY).payload
 
 

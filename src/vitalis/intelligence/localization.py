@@ -62,6 +62,12 @@ LOAD_LABELS = {
 }
 
 DRIVER_LABELS = {
+    "SELF_REPORTED_ILLNESS": "本人记录今天生病",
+    "SELF_REPORTED_FATIGUE": "本人记录今天状态差或明显疲劳",
+    "SLEEP_SHORT_STREAK": "连续三晚睡眠不足 7 小时",
+    "BODY_SIGNAL_WATCH": "昨夜多个身体信号明显偏离平时",
+    "WEEKLY_LOAD_LIMIT": "本周负荷已超过目标",
+    "SESSION_RECOVERY_ONLY": "当前训练限制只允许恢复活动",
     "BODY_SIGNAL_WARNING": "多个身体信号同时偏离个人范围，今天降低强度",
     "HRV_ABOVE_BASELINE": "HRV 高于个人基线",
     "HRV_BELOW_BASELINE": "HRV 低于个人基线",

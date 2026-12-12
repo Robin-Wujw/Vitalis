@@ -9,11 +9,15 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from .localization import DRIVER_LABELS
 from .report_formatting import number, payload_of
-
 
 _DIRECTION = {"above": "高于", "near": "接近", "below": "低于"}
 _SLEEP_DIRECTION = {"above": "多于", "near": "接近", "below": "少于"}
+_BODY_LIMITS = ("BODY_SIGNAL_WARNING", "BODY_SIGNAL_WATCH")
+BODY_EVENTS = (*_BODY_LIMITS, "HRV_UNUSUAL_HIGH")
+_SELF_REPORTED = {"SELF_REPORTED_ILLNESS", "SELF_REPORTED_FATIGUE"}
+_LIMITING_DRIVERS = _SELF_REPORTED | {*_BODY_LIMITS, "SLEEP_SHORT_STREAK"}
 
 
 def _mapping(value: Any) -> dict[str, Any]:
@@ -29,6 +33,7 @@ def _recovery_evidence(raw: dict[str, Any]) -> tuple[list[str], list[str]]:
     states = _mapping(raw.get("states"))
     missing = _mapping(raw.get("data_quality")).get("missing_required_signals") or []
     negatives = recovery.get("negative_signals") or []
+    short_streak = "SLEEP_SHORT_STREAK" in (_mapping(raw.get("decision")).get("drivers") or [])
     evidence, gaps = [], []
     hrv_conflict = (
         hrv.get("corroboration_status") in {"conflicting", "insufficient"}
@@ -61,10 +66,11 @@ def _recovery_evidence(raw: dict[str, Any]) -> tuple[list[str], list[str]]:
         if direction in words:
             space = " " if label == "HRV" else ""
             evidence.append(f"{label}{space}{words[direction]}个人参照")
-            if metric == "sleep_duration" and "SLEEP_SHORT_DURATION" in negatives:
+            if metric == "sleep_duration" and "SLEEP_SHORT_DURATION" in negatives and not short_streak:
                 evidence[-1] += "（分析仍提示睡眠时长不足）"
         elif metric == "sleep_duration" and "SLEEP_SHORT_DURATION" in negatives:
-            evidence.append("分析提示睡眠时长不足")
+            if not short_streak:
+                evidence.append("分析提示睡眠时长不足")
         elif feature and feature.get(value_key) is not None:
             gaps.append(f"{short}个人参照不足，无法判断{short}相对平时的变化")
     return evidence, gaps
@@ -89,6 +95,89 @@ def _plan_summary(raw: dict[str, Any], kind: str, *, load_notice: str | None) ->
     return None
 
 
+def current_body_signals(raw: dict[str, Any]) -> dict[str, str]:
+    """Use the current observation, never a carried-forward event's lifetime."""
+    day = raw.get("date")
+    if not day:
+        return {}
+    return {
+        event["type"]: str(event["summary"])
+        for event in raw.get("events") or []
+        if isinstance(event, dict) and event.get("type") in BODY_EVENTS
+        and event.get("lifecycle") != "RESOLVED"
+        and (event.get("lifecycle") != "IMPROVING" or str(event.get("last_observed_date")) == str(day))
+        and str(event.get("end_date")) == str(day) and event.get("summary")
+    }
+
+
+def current_body_notice(raw: dict[str, Any]) -> str | None:
+    signals = current_body_signals(raw)
+    drivers = _mapping(raw.get("decision")).get("drivers") or []
+    codes = BODY_EVENTS if _SELF_REPORTED.isdisjoint(drivers) else _BODY_LIMITS
+    return next((signals[code] for code in codes if code in signals), None)
+
+
+def exercise_replaced(decision: dict[str, Any]) -> bool:
+    plan = _mapping(decision.get("action_plan"))
+    return (
+        decision.get("action") in {"REST", "RECOVERY", "INSUFFICIENT_DATA"}
+        or _mapping(plan.get("primary_session")).get("session_type") in {"REST", "RECOVERY"}
+    )
+
+
+def restricted_training(raw: dict[str, Any]) -> bool:
+    """Only honor saved limits, without deriving a new training decision."""
+    decision = _mapping(raw.get("decision"))
+    return (
+        exercise_replaced(decision)
+        or _mapping(decision.get("action_plan")).get("safety_status") == "LIMITED"
+        or not _LIMITING_DRIVERS.isdisjoint(decision.get("drivers") or [])
+        or bool(current_body_signals(raw).keys() & _BODY_LIMITS)
+    )
+
+
+def _priority_notice(raw: dict[str, Any], kind: str) -> str | None:
+    decision = _mapping(raw.get("decision"))
+    drivers = decision.get("drivers") or []
+    reasons = []
+    if "SELF_REPORTED_ILLNESS" in drivers:
+        reasons.append("你反馈身体不适（生病）")
+    elif "SELF_REPORTED_FATIGUE" in drivers:
+        reasons.append("你的自评提示状态不佳")
+    for code in ("SLEEP_SHORT_STREAK", "WEEKLY_LOAD_LIMIT"):
+        if code in drivers:
+            reasons.append(DRIVER_LABELS[code])
+    notice = current_body_notice(raw)
+    if notice:
+        reasons.append(notice.rstrip("。"))
+    if not reasons:
+        return None
+    restriction = _plan_summary(raw, kind, load_notice=None)
+    if restriction:
+        reasons.append(restriction.rstrip("。"))
+    elif "SLEEP_SHORT_STREAK" in drivers:
+        reasons.append("今天先不加量" if kind == "morning" else "今晚先不加练")
+    elif restricted_training(raw) and decision.get("action") == "TRAIN_LIGHT":
+        reasons.append("今天只安排轻量训练" if kind == "morning" else "今晚先不加练")
+    return "，".join(reasons) + "。"
+
+
+def _evening_observations(training: dict[str, Any], context: dict[str, Any]) -> list[str]:
+    observations = []
+    load = number(training.get("today_load"))
+    if load is not None:
+        observations.append(f"今日已记录训练负荷 {load}")
+    feedback = _mapping(context.get("daily_feedback"))
+    ratings = [
+        f"{label} {value}/5"
+        for key, label in (("feeling_score", "感觉"), ("physical_fatigue", "身体疲劳"))
+        if (value := number(feedback.get(key), 0)) is not None
+    ]
+    if ratings:
+        observations.append("今日自评" + "、".join(ratings))
+    return observations
+
+
 def reader_briefing_summary(
     payload: Any, *, kind: Literal["morning", "evening"] = "morning", facts_only: bool = False,
 ) -> list[str]:
@@ -109,19 +198,29 @@ def reader_briefing_summary(
     recovery = _mapping(features.get("recovery"))
     training = _mapping(features.get("training"))
     evidence, gaps = _recovery_evidence(raw)
-    lines = []
+    priority = _priority_notice(raw, kind)
+    lines = [priority] if priority else []
     state = recovery.get("state") or _mapping(raw.get("states")).get("recovery")
     score = number(recovery.get("readiness_score"), 0)
     # State is already resolved by analysis, including readiness vs vote-state
     # differences. A high HRV or low RHR is never relabelled as adverse evidence.
     status = {"GOOD": "恢复较好", "NORMAL": "恢复状态平稳", "SUPPRESSED": "恢复判断偏弱"}.get(state)
-    if evidence:
-        lead = "、".join(evidence)
-        if score and status:
-            lead += f"；准备度 {score}/100，{status}"
-        lines.append(lead + "。")
-    elif score and status:
-        lines.append(f"准备度 {score}/100，{status}。")
+    observations = ["、".join(evidence)] if evidence else []
+    if kind == "evening":
+        # Keep overnight observations distinct from today's activity and feedback.
+        if observations:
+            observations[0] = "昨夜" + (" " if observations[0].startswith("HRV") else "") + observations[0]
+        observations.extend(_evening_observations(training, context))
+    elif score is None and recovery.get("readiness_confidence") == "NONE":
+        gaps.insert(0, "可比较的恢复指标不足，准备度暂不评分")
+    elif score and status and not priority and (
+        state == "SUPPRESSED" or (
+            not restricted_training(raw) and recovery.get("readiness_confidence") not in {"LOW", "NONE"}
+        )
+    ):
+        observations.append(f"准备度 {score}/100，{status}")
+    if observations:
+        lines.append("；".join(observations) + "。")
     events = [event for event in raw.get("events") or [] if isinstance(event, dict)]
     load_event = next((event for event in events if event.get("type") == "TRAINING_LOAD_SPIKE"
                        and event.get("lifecycle") not in {"RESOLVED", "IMPROVING"}), None)
@@ -143,7 +242,7 @@ def reader_briefing_summary(
     if history.get("prior_7d_verified") is False:
         gaps.append("此前 7 天训练记录尚未查全，无法判断这段训练量是否完整")
     action = _plan_summary(raw, kind, load_notice=load_notice)
-    if action:
+    if action and not priority:
         lines.append(action)
     if gaps:
         lines.append("；".join(gaps) + "。")

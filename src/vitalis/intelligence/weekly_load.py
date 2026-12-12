@@ -32,7 +32,7 @@ STATUS_LABELS = {
 TIER_LABELS = {"BUILDING": "提升", "MAINTAINING": "维持", "EXCESSIVE": "过量"}
 
 
-def _verified(raw: RawDailyProfile) -> set[date]:
+def verified_days(raw: RawDailyProfile) -> set[date]:
     coverage = raw.training_history_coverage or {}
     return {
         value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
@@ -49,7 +49,7 @@ def _load(raw: RawDailyProfile, day: date, verified: set[date]) -> float | None:
     return 0.0 if day in verified else None
 
 
-def _sum(raw: RawDailyProfile, start: date, end: date, verified: set[date]) -> float | None:
+def sum_load(raw: RawDailyProfile, start: date, end: date, verified: set[date]) -> float | None:
     total = 0.0
     day = start
     while day <= end:
@@ -84,15 +84,15 @@ def weekly_load_plan(
     raw: RawDailyProfile, preferences: TrainingPreferences | None,
 ) -> WeeklyLoadPlan | None:
     day = raw.day
-    verified = _verified(raw)
+    verified = verified_days(raw)
     week_start = day - timedelta(days=day.weekday())
     week_end = week_start + timedelta(days=6)
-    chronic_total = _sum(raw, week_start - timedelta(days=28), week_start - timedelta(days=1), verified)
+    chronic_total = sum_load(raw, week_start - timedelta(days=28), week_start - timedelta(days=1), verified)
     if chronic_total is None or chronic_total <= 0:
         return None
     chronic = chronic_total / 4
     target = chronic * HEALTH_PROGRESSION
-    before_today = _sum(raw, week_start, day - timedelta(days=1), verified) if day > week_start else 0.0
+    before_today = sum_load(raw, week_start, day - timedelta(days=1), verified) if day > week_start else 0.0
     if before_today is None:
         return None
     today_load = _load(raw, day, verified)
@@ -121,8 +121,8 @@ def weekly_load_plan(
     sessions_left = max(0, planned - _sessions_done(raw, week_start, day - timedelta(days=1)))
     share_count = max(1, min(days_left, sessions_left)) if days_left else 0
 
-    acute = _sum(raw, day - timedelta(days=6), day, verified)
-    chronic_28 = _sum(raw, day - timedelta(days=27), day, verified)
+    acute = sum_load(raw, day - timedelta(days=6), day, verified)
+    chronic_28 = sum_load(raw, day - timedelta(days=27), day, verified)
     ratio = round(acute / (chronic_28 / 4), 2) if acute is not None and chronic_28 else None
     tier = None
     if ratio is not None:

@@ -7,18 +7,18 @@
   "reports": {
     "morning": {
       "markdown": {
-        "title": "Vitalis 晨报 · 今天安排：轻量训练",
+        "title": "Vitalis 晨报 · 今天安排：恢复性活动",
         "media_type": "text/markdown",
         "template": "markdown",
         "renderer_version": "8.0",
-        "content_sha256": "f289d2546e64afaa86f8736102bb533894b45160f19c23c9072bde6545c04ad3"
+        "content_sha256": "76074832cd7f5169b1af94e2b6a46db04e41a9a27c60ec9e31e8c3541f886796"
       },
       "html": {
-        "title": "Vitalis 晨报 · 今天安排：轻量训练",
+        "title": "Vitalis 晨报 · 今天安排：恢复性活动",
         "media_type": "text/html",
         "template": "html",
         "renderer_version": "8.0",
-        "content_sha256": "4ba4900e6f212f3236c6e8ce0d0caa81152f0b16c590c5660a6ee3e130c69559"
+        "content_sha256": "a571228501e9f09b6bd7be592d44b8edfd715e5fbf919fde46a1a5bb8560b5f4"
       }
     },
     "daily": {
@@ -27,14 +27,14 @@
         "media_type": "text/markdown",
         "template": "markdown",
         "renderer_version": "8.0",
-        "content_sha256": "94b095faab04d4ecd8be3c47f24ac0ba0050c2793907b92803625a843502b87b"
+        "content_sha256": "a8be77b4f0537b729ebc9a8bb58c405170877dadfca5ca927c53a550dda0af60"
       },
       "html": {
         "title": "Vitalis 日报 · 当日已同步记录",
         "media_type": "text/html",
         "template": "html",
         "renderer_version": "8.0",
-        "content_sha256": "4bb4f9af16e7ce4297976d83b4a92c8391bc773c4b858a630607ed28620a0ea4"
+        "content_sha256": "b4bd82c4f2885e6e9026ce1e2a852879d5762e80a3b90a32b2ba604c0b6e0f1b"
       }
     },
     "evening": {
@@ -43,14 +43,14 @@
         "media_type": "text/markdown",
         "template": "markdown",
         "renderer_version": "8.0",
-        "content_sha256": "0df0fbc29fd770ca6e63eb1343f92f2383c3ac95935b12d937ccfca5eb15f955"
+        "content_sha256": "e28e9e60e00d9979d0dcfa0474dbae70f3d2a07d0a93e8118b8e3f4e69ce0d9e"
       },
       "html": {
         "title": "Vitalis 晚报 · 二头肌弯举总次数增加",
         "media_type": "text/html",
         "template": "html",
         "renderer_version": "8.0",
-        "content_sha256": "451d11b69da18db4423432d373e4e0199a98e2f68a947592ae01cab73caec26e"
+        "content_sha256": "44fcfaf44a784b8e8c3ea77a342aa6194c77580b3fe8d1470364be42695fab6b"
       }
     },
     "weekly": {

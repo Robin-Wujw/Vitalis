@@ -81,6 +81,9 @@ class DecisionEngine:
         *,
         timezone_name: str | None = None,
         body_warning: bool = False,
+        body_watch: bool = False,
+        short_sleep_streak: bool = False,
+        daily_feedback: dict | None = None,
     ) -> TrainingDecision:
         limitations = list(dict.fromkeys(
             hrv.limitations + recovery.limitations + training.limitations
@@ -134,6 +137,37 @@ class DecisionEngine:
                 extra_facts or [],
             )
 
+        feedback = daily_feedback or {}
+        reported = []
+        if feedback.get("illness"):
+            reported.append("SELF_REPORTED_ILLNESS")
+        if ((feedback.get("feeling_score") is not None and feedback["feeling_score"] <= 2)
+                or (feedback.get("physical_fatigue") is not None and feedback["physical_fatigue"] >= 4)):
+            reported.append("SELF_REPORTED_FATIGUE")
+        restrictions = []
+        if short_sleep_streak:
+            restrictions.append("SLEEP_SHORT_STREAK")
+        if body_warning or body_watch:
+            restrictions.append("BODY_SIGNAL_WARNING" if body_warning else "BODY_SIGNAL_WATCH")
+        if reported and preferences.pain_or_injury_status != "PRESENT":
+            reasons = [DRIVER_LABELS[code] for code in reported]
+            facts = [
+                DecisionEvidenceFact(code=key, label=label, value=feedback[key], source="user",
+                                     unit=None if key == "illness" else "score_1_5")
+                for key, label in (("illness", "生病"), ("feeling_score", "本人感受"),
+                                   ("physical_fatigue", "身体疲劳"))
+                if feedback.get(key) is not None
+            ]
+            return self._decision(
+                recommendation_id, DecisionAction.REST, ConfidenceBand.MODERATE,
+                reported + restrictions, limitations, ["DECISION.SELF_REPORTED_DISCOMFORT"],
+                evidence_for(reported, [DecisionGateEvidence(
+                    code="DECISION.SELF_REPORTED_DISCOMFORT", label="按本人当日不适暂停训练",
+                    triggered=True, observed_value="、".join(reasons),
+                    expected_condition="未记录生病、明显疲劳或很差的感受",
+                )], facts),
+                plan(self._rest("、".join(reasons))),
+            )
         if (
             recovery.state == RecoveryState.INSUFFICIENT_DATA
             and preferences.pain_or_injury_status != "PRESENT"
@@ -146,7 +180,7 @@ class DecisionEngine:
                 recommendation_id,
                 DecisionAction.INSUFFICIENT_DATA,
                 ConfidenceBand.NONE,
-                [],
+                restrictions,
                 limitations,
                 ["DECISION.REQUIRED_RECOVERY_SIGNALS"],
                 evidence_for([], [DecisionGateEvidence(
@@ -154,7 +188,7 @@ class DecisionEngine:
                     label="恢复决策所需信号不足",
                     triggered=True,
                     observed_value=recovery.state.value,
-                    expected_condition="至少两个可解释的恢复或负荷信号",
+                    expected_condition="睡眠、夜间 HRV 和静息心率至少两项可比较",
                 )]),
                 plan(None),
             )
@@ -167,11 +201,11 @@ class DecisionEngine:
                 recommendation_id,
                 DecisionAction.REST,
                 confidence,
-                ["PAIN_OR_INJURY_PRESENT"],
+                ["PAIN_OR_INJURY_PRESENT", *reported, *restrictions],
                 limitations,
                 ["DECISION.PAIN_OR_INJURY_SAFETY_GATE"],
                 evidence_for(
-                    ["PAIN_OR_INJURY_PRESENT"],
+                    ["PAIN_OR_INJURY_PRESENT", *reported, *restrictions],
                     [DecisionGateEvidence(
                         code="DECISION.PAIN_OR_INJURY_SAFETY_GATE",
                         label="疼痛或伤病安全门控已触发",
@@ -201,11 +235,11 @@ class DecisionEngine:
                 recommendation_id,
                 DecisionAction.RECOVERY,
                 confidence,
-                ["TRAINING_DAY_UNAVAILABLE"],
+                ["TRAINING_DAY_UNAVAILABLE", *restrictions],
                 limitations,
                 ["DECISION.UNAVAILABLE_TRAINING_DAY"],
                 evidence_for(
-                    ["TRAINING_DAY_UNAVAILABLE"],
+                    ["TRAINING_DAY_UNAVAILABLE", *restrictions],
                     [DecisionGateEvidence(
                         code="DECISION.UNAVAILABLE_TRAINING_DAY",
                         label="今天不在设定的可训练日内",
@@ -244,7 +278,7 @@ class DecisionEngine:
                     recommendation_id,
                     DecisionAction.REST,
                     confidence,
-                    recovery.negative_signals,
+                    recovery.negative_signals + restrictions,
                     limitations,
                     ["DECISION.MULTISIGNAL_SUPPRESSION_REST"],
                     evidence_for(recovery.negative_signals, [DecisionGateEvidence(
@@ -260,7 +294,7 @@ class DecisionEngine:
                 recommendation_id,
                 DecisionAction.RECOVERY,
                 confidence,
-                recovery.negative_signals,
+                recovery.negative_signals + restrictions,
                 limitations,
                 ["DECISION.MULTISIGNAL_SUPPRESSION_RECOVERY"],
                 evidence_for(recovery.negative_signals, [DecisionGateEvidence(
@@ -293,7 +327,7 @@ class DecisionEngine:
                 recommendation_id,
                 DecisionAction.INSUFFICIENT_DATA,
                 ConfidenceBand.NONE,
-                [],
+                restrictions,
                 coverage_limitations,
                 [coverage_gate.code],
                 evidence_for([], [coverage_gate], [coverage_fact]),
@@ -304,6 +338,9 @@ class DecisionEngine:
         action, action_drivers = self._lower_for_body_warning(
             *self._training_action(sleep_state, hrv, recovery, training), body_warning,
         )
+        if restrictions:
+            action = DecisionAction.TRAIN_LIGHT
+            action_drivers.extend(restrictions)
         intensity = {
             DecisionAction.TRAIN_HARD: "high",
             DecisionAction.TRAIN_NORMAL: "moderate",
@@ -313,10 +350,21 @@ class DecisionEngine:
         primary, optional, relationship = self._sessions(
             day, primary_type, intensity, training, preferences, balance, conflicts
         )
-        primary, optional, relationship = self._apply_weekly_load(
-            training.weekly_load, preferences, primary, optional, relationship
-        )
+        if not (restrictions and training.weekly_load and training.weekly_load.status == "CATCH_UP"):
+            primary, optional, relationship = self._apply_weekly_load(
+                training.weekly_load, preferences, primary, optional, relationship
+            )
+        if restrictions:
+            optional, relationship = None, "NONE"
+        if primary.session_type == "RECOVERY":
+            action = DecisionAction.RECOVERY
+            optional, relationship = None, "NONE"
+            action_drivers.append("WEEKLY_LOAD_LIMIT" if training.weekly_load and
+                                  training.weekly_load.status == "OVER" else "SESSION_RECOVERY_ONLY")
+        elif action == DecisionAction.TRAIN_HARD and primary.intensity != "high":
+            action = DecisionAction.TRAIN_NORMAL
         rule = {
+            DecisionAction.RECOVERY: "DECISION.RECOVERY_ONLY",
             DecisionAction.TRAIN_HARD: "DECISION.CONCURRENT_GOOD_RECOVERY",
             DecisionAction.TRAIN_NORMAL: "DECISION.CONCURRENT_BALANCE",
             DecisionAction.TRAIN_LIGHT: "DECISION.CONCURRENT_LOAD_REDUCTION",
@@ -454,9 +502,11 @@ class DecisionEngine:
         signal_count = len(recovery.positive_signals) + len(recovery.negative_signals)
         if recovery.state == RecoveryState.INSUFFICIENT_DATA:
             return ConfidenceBand.NONE
+        if recovery.readiness_confidence == ConfidenceBand.LOW:
+            return ConfidenceBand.LOW
         if "multi_device_hrv_disagreement" in limitations:
             return ConfidenceBand.LOW
-        if signal_count >= 3 and not any(
+        if signal_count >= 3 and recovery.readiness_confidence != ConfidenceBand.MODERATE and not any(
             "baseline_insufficient" in item for item in limitations
         ):
             return ConfidenceBand.HIGH

@@ -144,6 +144,10 @@ def analyze_with_trace(
     from vitalis.application.report_sources import report_source_view
     raw = report_source_view(raw_all)
     raw.report_chart_raw = raw_all
+    raw.report_context.pop("daily_feedback", None)
+    feedback = _daily_feedback(raw, dataset.response_feedback)
+    if feedback:
+        raw.report_context["daily_feedback"] = feedback
     identity = dict(dataset.identity)
     build_daily = daily_builder or build_daily_profile
 
@@ -336,6 +340,31 @@ def build_report_projections(
     return weekly, monthly, MorningBriefingEngine().build(daily)
 
 
+def _daily_feedback(raw: RawDailyProfile, rows: tuple[SubjectiveFeedback, ...]) -> dict:
+    """Use only explicit, same-user observations available at this cutoff."""
+    selected = {}
+    observed = {}
+    def timestamp(row):
+        t = row.created_at
+        return t if t.tzinfo is not None else t.replace(tzinfo=timezone.utc)
+
+    for row in sorted(rows, key=lambda row: (timestamp(row), row.id)):
+        if row.user_id != raw.user_id or row.date != raw.day or timestamp(row) > raw.as_of:
+            continue
+        for key, value in (
+            ("feeling_score", row.feeling_score),
+            ("physical_fatigue", row.physical_fatigue),
+            ("illness", True if "illness" in row.behavior_tags else None),
+        ):
+            if value is not None:
+                selected[key] = value
+                observed[key] = timestamp(row).isoformat()
+    if not selected:
+        return {}
+    return {**selected, "source": "user", "calendar_day": raw.day.isoformat(),
+            "recorded_at": observed, "score_unit": "score_1_5"}
+
+
 def build_daily_profile(
     analysis_run_id: str,
     raw: RawDailyProfile,
@@ -372,7 +401,11 @@ def build_daily_profile(
     training = TrainingAnalyzer().analyze(raw, baselines)
     recovery = RecoveryAnalyzer().analyze(raw, sleep, sleep_state, hrv, training)
     recovery = apply_readiness(recovery, readiness_score(raw))
-    body_warning = body_signal_warning(raw)["event"]
+    body = body_signal_warning(raw)
+    body_warning = body["event"]
+    recovery = recovery.model_copy(update={
+        "body_signal_inputs": body["nightly"] if body["watch"] else body["inputs"],
+    })
     recommendation_id = _stable_id("recommendation", analysis_run_id)
     decision = DecisionEngine().decide(
         recommendation_id,
@@ -384,7 +417,12 @@ def build_daily_profile(
         training,
         raw.training_preferences,
         timezone_name=raw.timezone_name,
-        body_warning=body_warning is not None,
+        body_warning=body["warning"], body_watch=body["watch"],
+        daily_feedback=report_context.get("daily_feedback"),
+        short_sleep_streak=all(
+            0 < (raw.sleep_by_day.get(target - timedelta(days=i), {}).get("sleep_duration") or 0) < 420
+            for i in range(3)
+        ),
     )
     from vitalis.intelligence.trend import TrendEngine
 

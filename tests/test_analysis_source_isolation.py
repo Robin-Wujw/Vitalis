@@ -35,7 +35,8 @@ def _points(metric, values, *, scope="device", device="A", unit="score", timed=F
 
 
 def _raw(**series):
-    return RawDailyProfile(user_id="source-isolation-synthetic", day=DAY, timezone_name="UTC", series=series)
+    return RawDailyProfile(user_id="source-isolation-synthetic", day=DAY, timezone_name="UTC", series=series,
+        sleep_by_day={DAY - timedelta(days=i): {"wake_time": "07:00"} for i in range(61)})
 
 
 def _hrv(raw):
@@ -136,13 +137,12 @@ def test_wake_charge_selects_one_stream_for_entire_baseline_not_daily_winners():
     a[1] = replace(a[1], value=10, maximum=30, observed_minutes=800, sample_count=800)
     raw = _raw(hybrid_charge=a + b)
     daily = wake_charge_daily(raw)
-    assert daily[DAY] == 40 and daily[DAY - timedelta(days=1)] == 30
+    assert daily[DAY] == 40 and DAY - timedelta(days=1) not in daily
     result = wake_charge_summary(raw)
-    assert result["wake_charge_reference"] == 50
+    assert result["wake_charge_reference"] == 70
     assert result["wake_charge_low"] == 30 and result["wake_charge_high"] == 70
     assert result["wake_charge_provenance"]["device_id"] == "A"
-    component = readiness_score(raw)["components"]["charge"]
-    assert component["value"] == 40 and component["provenance"]["device_id"] == "A"
+    assert "charge" not in readiness_score(raw)["components"]
 
 
 def test_wake_charge_does_not_borrow_other_devices_history_for_new_device():

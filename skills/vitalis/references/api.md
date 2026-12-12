@@ -9223,8 +9223,8 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "$ref": "#/components/schemas/TrainingDecision"
     },
     "decision_policy_version": {
-      "const": "12.0",
-      "default": "12.0",
+      "const": "13.0",
+      "default": "13.0",
       "title": "Decision Policy Version",
       "type": "string"
     },
@@ -9267,8 +9267,8 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "type": "string"
     },
     "intelligence_version": {
-      "const": "23.0",
-      "default": "23.0",
+      "const": "24.0",
+      "default": "24.0",
       "title": "Intelligence Version",
       "type": "string"
     },
@@ -12425,7 +12425,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "$ref": "#/components/schemas/MonthlyDataQuality"
     },
     "decision_policy_version": {
-      "default": "12.0",
+      "default": "13.0",
       "title": "Decision Policy Version",
       "type": "string"
     },
@@ -12453,7 +12453,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "$ref": "#/components/schemas/MonthlyInferences"
     },
     "intelligence_version": {
-      "default": "23.0",
+      "default": "24.0",
       "title": "Intelligence Version",
       "type": "string"
     },
@@ -15205,7 +15205,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "type": "string"
     },
     "decision_policy_version": {
-      "default": "12.0",
+      "default": "13.0",
       "title": "Decision Policy Version",
       "type": "string"
     },
@@ -15237,7 +15237,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "type": "string"
     },
     "intelligence_version": {
-      "default": "23.0",
+      "default": "24.0",
       "title": "Intelligence Version",
       "type": "string"
     },
@@ -15556,7 +15556,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "type": "string"
     },
     "decision_policy_version": {
-      "default": "12.0",
+      "default": "13.0",
       "title": "Decision Policy Version",
       "type": "string"
     },
@@ -15577,7 +15577,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "type": "string"
     },
     "intelligence_version": {
-      "default": "23.0",
+      "default": "24.0",
       "title": "Intelligence Version",
       "type": "string"
     },
@@ -17572,6 +17572,14 @@ Each reachable component is rendered once; `$ref` values name the headings below
 ```json
 {
   "properties": {
+    "body_signal_inputs": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Body Signal Inputs",
+      "type": "object"
+    },
     "limitation_labels": {
       "items": {
         "type": "string"
@@ -17621,6 +17629,10 @@ Each reachable component is rendered once; `$ref` values name the headings below
       },
       "title": "Readiness Component Provenance",
       "type": "object"
+    },
+    "readiness_confidence": {
+      "$ref": "#/components/schemas/ConfidenceBand",
+      "default": "NONE"
     },
     "readiness_factors": {
       "items": {
@@ -18367,6 +18379,11 @@ Each reachable component is rendered once; `$ref` values name the headings below
     "label": {
       "title": "Label",
       "type": "string"
+    },
+    "neutral_display": {
+      "default": false,
+      "title": "Neutral Display",
+      "type": "boolean"
     },
     "reference_period_end": {
       "anyOf": [
@@ -24884,7 +24901,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "type": "string"
     },
     "decision_policy_version": {
-      "default": "12.0",
+      "default": "13.0",
       "title": "Decision Policy Version",
       "type": "string"
     },
@@ -24899,7 +24916,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "type": "string"
     },
     "intelligence_version": {
-      "default": "23.0",
+      "default": "24.0",
       "title": "Intelligence Version",
       "type": "string"
     },
@@ -26341,7 +26358,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "$ref": "#/components/schemas/WeeklyDataQuality"
     },
     "decision_policy_version": {
-      "default": "12.0",
+      "default": "13.0",
       "title": "Decision Policy Version",
       "type": "string"
     },
@@ -26369,7 +26386,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "$ref": "#/components/schemas/WeeklyInferences"
     },
     "intelligence_version": {
-      "default": "23.0",
+      "default": "24.0",
       "title": "Intelligence Version",
       "type": "string"
     },

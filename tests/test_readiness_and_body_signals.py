@@ -124,21 +124,21 @@ def test_skin_temperature_delta_is_judged_by_z_not_by_percent():
     assert item["percent"] is None and item["robust_z"] > 1.5
 
 
-def test_readiness_band_sets_the_recovery_state_and_keeps_the_vote():
+def test_score_cannot_overrule_suppression_or_insufficient_evidence():
     from vitalis.intelligence.contracts import Availability, RecoveryFeatures, RecoveryState
     from vitalis.intelligence.readiness import apply_readiness, readiness_band
 
     vote = RecoveryFeatures(status=Availability.AVAILABLE, state=RecoveryState.SUPPRESSED)
     normal = apply_readiness(vote, {"score": 70, "factors": ["静息心率接近你平时"]})
-    assert normal.state == RecoveryState.NORMAL and normal.vote_state == RecoveryState.SUPPRESSED
+    assert normal.state == RecoveryState.SUPPRESSED and normal.vote_state == RecoveryState.SUPPRESSED
     assert normal.readiness_score == 70 and normal.readiness_factors == ["静息心率接近你平时"]
     assert apply_readiness(vote.model_copy(update={"state": RecoveryState.NORMAL}), {"score": 54}).state == RecoveryState.SUPPRESSED
-    assert apply_readiness(vote, {"score": 88}).state == RecoveryState.GOOD
+    assert apply_readiness(vote, {"score": 88}).state == RecoveryState.SUPPRESSED
     unknown = apply_readiness(vote, {"score": None})
     assert unknown.state == RecoveryState.SUPPRESSED and unknown.readiness_score is None
     insufficient = RecoveryFeatures(status=Availability.INSUFFICIENT_DATA, state=RecoveryState.INSUFFICIENT_DATA)
     scored = apply_readiness(insufficient, {"score": 66})
-    assert scored.state == RecoveryState.NORMAL and scored.status == Availability.AVAILABLE
+    assert scored.state == RecoveryState.INSUFFICIENT_DATA and scored.status == Availability.INSUFFICIENT_DATA
     assert [readiness_band(v) for v in (None, 59, 60, 84, 85)] == [None, "SUPPRESSED", "NORMAL", "NORMAL", "GOOD"]
 
 
@@ -171,10 +171,10 @@ def test_morning_key_records_lead_with_readiness():
     }}
     metrics = _daily_metrics(payload, morning=True)
     assert metrics[0]["key"] == "readiness" and metrics[0]["value"] == 70
-    assert metrics[0]["detail"].startswith("正常（70 是你的平常水平，60 及格）") and "静息心率接近你平时" in metrics[0]["detail"]
+    assert metrics[0]["detail"].startswith("正常（70 是你的平常水平）") and "静息心率接近你平时" in metrics[0]["detail"]
 
 
-def test_wake_charge_is_the_days_maximum_against_the_last_60_days():
+def test_wake_charge_needs_wake_time_and_excludes_daily_peaks():
     from datetime import datetime, timezone
 
     from vitalis.intelligence.readiness import wake_charge_summary
@@ -197,13 +197,12 @@ def test_wake_charge_is_the_days_maximum_against_the_last_60_days():
         SeriesPoint(metric="hybrid_charge", value=74.0, unit="score", day=day, observed_at=day,
                     source="zepp", source_scope="user_fused")
     ]
-    charge = wake_charge_summary(RawDailyProfile(user_id="u", day=day, series={"hybrid_charge": points}))
+    raw = RawDailyProfile(user_id="u", day=day, timezone_name="UTC", series={"hybrid_charge": points})
+    assert wake_charge_summary(raw)["wake_charge"] is None
+    raw.sleep_by_day[day] = {"wake_time": "01:02"}
+    charge = wake_charge_summary(raw)
     assert charge["wake_charge"] == 67.0
-    assert charge["wake_charge_reference"] == 77.5
-    assert charge["wake_charge_low"] == 73.0 and charge["wake_charge_high"] == 83.0
-
-    few = wake_charge_summary(RawDailyProfile(user_id="u", day=day, series={"hybrid_charge": points[-4:]}))
-    assert few["wake_charge"] == 67.0 and few["wake_charge_reference"] is None
+    assert charge["wake_charge_reference"] is None
 
 
 def test_morning_readiness_card_names_the_wake_charge():

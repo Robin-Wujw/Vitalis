@@ -118,7 +118,7 @@ def _delta(metric: dict[str, Any]) -> dict[str, str] | None:
     arrow = "↑" if change > 0 else "↓"
     if abs(change) < _STEADY_PERCENT:
         tone = "steady"
-    elif better == 0:
+    elif better == 0 or metric["comparison"].get("neutral_display"):
         tone = "neutral"
     else:
         tone = "good" if change * better > 0 else "watch"

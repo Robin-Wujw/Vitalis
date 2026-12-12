@@ -337,7 +337,8 @@ def test_explicitly_incomplete_training_history_blocks_prescription_only():
         recent_7d_direction="unknown",
     )
     recovery = SimpleNamespace(
-        state=RecoveryState.NORMAL, limitations=[], positive_signals=[], negative_signals=[]
+        state=RecoveryState.NORMAL, readiness_confidence=ConfidenceBand.MODERATE,
+        limitations=[], positive_signals=[], negative_signals=[]
     )
 
     decision = DecisionEngine().decide(

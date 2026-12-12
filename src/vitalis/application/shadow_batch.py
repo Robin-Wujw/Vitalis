@@ -113,14 +113,16 @@ class ShadowBatch:
             bundle = None
         if bundle is not None:
             results["open_health"] = (OPEN_HEALTH_VERSION, bundle.model_dump(mode="json"))
-        readiness = readiness_score(raw)
+        from .report_sources import report_source_view
+        view = report_source_view(raw)
+        readiness = readiness_score(view)
         readiness["comparison"] = {
-            "vote_state": recovery.get("state"),
-            "vendor_readiness": latest_value(raw.series.get("readiness", []), day),
-            "vendor_charge": latest_value(raw.series.get("hybrid_charge", []), day),
+            "vote_state": recovery.get("vote_state"),
+            "vendor_readiness": latest_value(view.series.get("readiness", []), day),
+            "vendor_charge": latest_value(view.series.get("hybrid_charge", []), day),
         }
         results["readiness"] = (readiness["version"], readiness)
-        body = body_signal_warning(raw)
+        body = body_signal_warning(view)
         body.pop("event", None)
         results["body_signal"] = (body["version"], body)
         results["response_model"] = (RESPONSE_MODEL_VERSION, self._response_model(raw, feedback))
@@ -254,10 +256,20 @@ def shadow_report(kind: str, rows: list[tuple[date, dict]]) -> dict:
             if sum(item.get("status") == "AVAILABLE" for item in (payload.get("inputs") or {}).values()) >= 2
         ]
         warnings = [(day, payload) for day, payload in evaluated if payload.get("warning")]
+        watch_eligible = [
+            (day, payload) for day, payload in rows
+            if sum(item.get("status") == "AVAILABLE" and item.get("reference_days", 0) >= 21
+                   for item in (payload.get("nightly") or {}).values()) >= 2
+        ]
         return {
             "kind": kind,
             "days": len(rows),
             "evaluated_days": len(evaluated),
+            "watch_evaluated_days": len(watch_eligible),
+            "watch_days": [
+                {"date": day.isoformat(), "evidence": payload.get("evidence") or []}
+                for day, payload in watch_eligible if payload.get("watch")
+            ],
             "warning_days": [
                 {"date": day.isoformat(), "evidence": payload.get("evidence") or []}
                 for day, payload in warnings

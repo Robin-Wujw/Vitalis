@@ -33,6 +33,8 @@ EVENT_LABELS = {
     "TRAINING_GAP": "训练连续中断",
     "RECOVERY_SUPPRESSED": "恢复状态受抑制",
     "BODY_SIGNAL_WARNING": "多个身体信号同时偏离",
+    "BODY_SIGNAL_WATCH": "昨夜多个身体信号明显偏离",
+    "HRV_UNUSUAL_HIGH": "昨夜 HRV 异常升高",
     "ACTIVITY_DROP": "活动量明显下降",
     "ACTIVITY_SURGE": "活动量明显增加",
 }
@@ -55,7 +57,18 @@ class HealthEventEngine:
     ) -> list[HealthEvent]:
         events: list[HealthEvent] = []
         hrv_metric = hrv.preferred_metric
-        if hrv_metric:
+        outlier = recovery.readiness_component_provenance.get("hrv", {}).get("outlier")
+        if outlier:
+            events.append(_simple_event(
+                raw.user_id, "HRV_UNUSUAL_HIGH", raw.day, raw.day,
+                "昨夜 HRV 明显高于平时，原因不明，单凭这次升高无法判断恢复好坏。",
+                ConfidenceBand.LOW, [
+                    HealthEventEvidence(fact="sleep_hrv", fact_label="夜间 HRV 相对个人中位数",
+                                        value=outlier["percent"], unit="%"),
+                ], metric="sleep_hrv", baseline_window_days=28, deviation_percent=outlier["percent"],
+                severity=EventSeverity.INFO,
+            ))
+        elif hrv_metric:
             baseline = _best_baseline(baselines, hrv_metric, hrv.preferred_device_id)
             if baseline:
                 daily = _daily_for_baseline(raw, baseline)
@@ -181,69 +194,48 @@ def detect_body_signal_warning(
     target_day: date,
     signals: dict[str, dict],
     *,
-    minimum_deviation_percent: float = 10.0,
-    minimum_robust_z: float = 1.5,
+    watch: bool = False,
 ) -> HealthEvent | None:
-    """Return a non-diagnostic warning only when two qualified signals agree.
+    """A first-night heads-up needs two large deviations, one systemic.
 
-    The caller supplies already-qualified personal-baseline deviations. A single
-    missing, stale, or shadow-only signal cannot trigger the warning.  Signals
-    without a meaningful percentage (a temperature delta near zero) qualify by
-    their robust z-score instead.
+    Keep the established sustained threshold and use the same adverse
+    direction for the evidence and the decision. No favourable signs count.
     """
+    names = {
+        "resting_hr": "静息心率", "hrv": "HRV",
+        "respiratory_rate": "呼吸频率", "skin_temperature_delta": "皮温偏差",
+    }
     evidence = []
-    for metric, item in signals.items():
-        if not isinstance(item, dict) or item.get("status") != "AVAILABLE":
+    reasons = []
+    for metric, label in names.items():
+        item = signals.get(metric) or {}
+        adverse = "below" if metric == "hrv" else "above"
+        if item.get("status") != "AVAILABLE" or item.get("direction") != adverse:
             continue
-        deviation = item.get("deviation") if isinstance(item.get("deviation"), dict) else item
-        direction = deviation.get("direction")
-        percent = deviation.get("percent")
-        robust_z = deviation.get("robust_z")
-        if direction not in {"above", "below"}:
+        percent, z = item.get("percent"), item.get("robust_z")
+        if watch and (z is None or abs(z) < 2 or item.get("reference_days", 0) < 21):
             continue
-        if isinstance(percent, (int, float)) and abs(float(percent)) >= minimum_deviation_percent:
-            value, unit = float(percent), "%"
-        elif (
-            not isinstance(percent, (int, float))
-            and isinstance(robust_z, (int, float))
-            and abs(float(robust_z)) >= minimum_robust_z
-        ):
-            value, unit = float(robust_z), "z"
+        if metric == "skin_temperature_delta":
+            if z is None or z < 1.5:
+                continue
+            value, unit = z, "z"
         else:
-            continue
-        evidence.append(HealthEventEvidence(
-            fact=metric,
-            fact_label=METRIC_LABELS.get(metric, metric),
-            value=round(value, 2),
-            unit=unit,
-        ))
+            if percent is None or abs(percent) < 10:
+                continue
+            value, unit = percent, "%"
+        evidence.append(HealthEventEvidence(fact=metric, fact_label=label, value=value, unit=unit))
+        reasons.append("皮温偏高" if metric == "skin_temperature_delta" else
+                       label + ("偏低" if adverse == "below" else "偏高"))
     if len(evidence) < 2:
         return None
-    directions = {
-        metric: ((item.get("deviation") if isinstance(item.get("deviation"), dict) else item).get("direction"))
-        for metric, item in signals.items()
-        if isinstance(item, dict) and item.get("status") == "AVAILABLE"
-    }
-    qualified = {item.fact for item in evidence}
-    hrv_down = any(
-        directions.get(name) == "below" and name in qualified
-        for name in ("hrv", "hrv_rmssd", "sleep_hrv")
-    )
-    systemic_up = sum(
-        directions.get(name) == "above" and name in qualified
-        for name in ("resting_hr", "rhr", "respiratory_rate", "skin_temperature", "skin_temperature_delta")
-    ) + int(directions.get("spo2") == "below" and "spo2" in qualified)
-    if not ((hrv_down and systemic_up >= 1) or systemic_up >= 2):
-        return None
+    period = "昨夜" if watch else "连续两晚"
     return _simple_event(
-        user_id,
-        "BODY_SIGNAL_WARNING",
-        target_day,
-        target_day,
-        "多个身体信号同时偏离个人范围，今天建议降低训练强度；这不是疾病判断。",
-        ConfidenceBand.MODERATE,
-        evidence,
-        severity=EventSeverity.MODERATE,
+        user_id, "BODY_SIGNAL_WATCH" if watch else "BODY_SIGNAL_WARNING",
+        target_day, target_day,
+        period + "、".join(reasons) + "。",
+        ConfidenceBand.LOW if watch else ConfidenceBand.MODERATE,
+        evidence, baseline_window_days=28,
+        severity=EventSeverity.INFO if watch else EventSeverity.MODERATE,
     )
 
 

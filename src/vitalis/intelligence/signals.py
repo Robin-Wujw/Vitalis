@@ -376,7 +376,7 @@ def _registry() -> dict[str, SignalDefinition]:
         _definition("sleep_hrv", "ms", "sleep_day", ("daily.sleep_hrv", "sample.sleep_hrv", "readiness.sleepHRV"), "yes"),
         _definition("sleep_rhr", "bpm", "sleep_day", ("daily.sleep_rhr", "sample.sleep_rhr", "readiness.sleepRHR"), "yes"),
         _definition("resting_hr", "bpm", "calendar_day", ("activity.resting_hr", "daily.resting_hr", "slp.rhr", "restingHr", "restingHeartRate", "rhr"), "yes"),
-        _definition("skin_temp_delta", "C", "sleep_day", ("daily.skin_temp_delta", "sample.skin_temp_delta", "readiness.skinTempCalibrated"), "shadow"),
+        _definition("skin_temp_delta", "C", "sleep_day", ("daily.skin_temp_delta", "sample.skin_temp_delta", "readiness.skinTempCalibrated"), "yes"),
         _definition("skin_temp_baseline_delta", "C", "sleep_day", ("daily.skin_temp_baseline_delta", "sample.skin_temp_baseline_delta", "readiness.skinTempBaseLine"), "no"),
         _definition("spo2", "%", "calendar_day", ("sample.spo2", "daily.spo2", "spo2.extra.spo2", "bloodOxygen", "blood_oxygen"), "shadow"),
         _definition("spo2_apnea_low", "%", "calendar_day", ("sample.spo2_apnea_low", "osa_event.extra.spo2_decrease", "osa_event.extra.spo2Decrease"), "shadow"),
@@ -424,7 +424,7 @@ def _registry() -> dict[str, SignalDefinition]:
         ("respiratory_rate_min", "measurements"),
         ("respiratory_rate_max", "measurements"),
     ):
-        entries.append(_definition(metric, "brpm", "sleep_day", (f"daily.{metric}", f"respiratory_rate.{field}"), "shadow"))
+        entries.append(_definition(metric, "brpm", "sleep_day", (f"daily.{metric}", f"respiratory_rate.{field}"), "yes" if metric == "respiratory_rate" else "shadow"))
     for metric, aliases in (
         ("stress", ("avgStress", "averageStress", "stress")),
         ("stress_min", ("minStress",)), ("stress_max", ("maxStress",)),

@@ -11,6 +11,7 @@ from datetime import date, datetime
 from math import isfinite
 from typing import Any
 
+from .localization import ACTION_LABELS
 from .period_activity import comparison_gate
 from .readiness import DISPLAY_NORM, readiness_label
 from .report_formatting import (
@@ -24,6 +25,13 @@ from .report_formatting import (
     timestamp_text,
     unique,
     value_with_unit,
+)
+from .report_summary import (
+    BODY_EVENTS,
+    current_body_notice,
+    current_body_signals,
+    exercise_replaced,
+    restricted_training,
 )
 from .strength import MUSCLE_LABELS
 
@@ -253,12 +261,35 @@ def _wake_charge_text(recovery: dict[str, Any]) -> str | None:
     reference = _number(recovery.get("wake_charge_reference"))
     low, high = _number(recovery.get("wake_charge_low")), _number(recovery.get("wake_charge_high"))
     if reference is None or low is None or high is None:
-        return f"晨起 Charge {value:.0f}"
+        return f"Zepp 晨起 Charge {value:.0f}"
     state = "偏低" if value < low else "偏高" if value > high else "正常"
-    return f"晨起 Charge {value:.0f}（你平时 {reference:.0f}，{state}）"
+    return f"Zepp 晨起 Charge {value:.0f}（你平时 {reference:.0f}，{state}）"
 
 
-def _daily_metrics(payload: dict[str, Any], *, morning: bool) -> list[dict[str, Any]]:
+def _readiness_detail(payload: dict, recovery: dict, score: int, charge: str | None) -> str:
+    confidence = recovery.get("readiness_confidence")
+    norm = f"{DISPLAY_NORM} 是你的平常水平"
+    if restricted_training(payload):
+        lead = f"{norm}，训练以今天的限制为准"
+    elif confidence in {"LOW", "NONE"} or "HRV_UNUSUAL_HIGH" in current_body_signals(payload):
+        lead = norm
+    else:
+        lead = f"{readiness_label(score)}（{norm}）"
+    parts = [lead]
+    coverage = {"LOW": "依据有限", "MODERATE": "部分指标可用", "HIGH": "依据较完整", "NONE": "依据不足"}
+    if confidence in coverage:
+        parts.append(coverage[confidence])
+    labels = {"hrv": "HRV", "rhr": "静息心率", "sleep": "睡眠", "load": "训练负荷"}
+    missing = [labels[key] for key in recovery.get("readiness_missing_components") or [] if key in labels]
+    if missing:
+        parts.append("未计入" + (" " if missing[0] == "HRV" else "") + "、".join(missing))
+    parts.extend([str(item) for item in recovery.get("readiness_factors") or [] if item][:3])
+    if charge:
+        parts.append(charge)
+    return "；".join(parts)
+
+
+def _daily_metrics(payload: dict[str, Any], *, morning: bool, facts_only: bool = False) -> list[dict[str, Any]]:
     features = payload.get("features") or {}
     sleep = features.get("sleep") or {}
     hrv = features.get("hrv") or {}
@@ -284,19 +315,17 @@ def _daily_metrics(payload: dict[str, Any], *, morning: bool) -> list[dict[str, 
     ))
 
     if morning:
-        recovery = features.get("recovery") or {}
+        recovery = {} if facts_only else features.get("recovery") or {}
         score = _integer(recovery.get("readiness_score"))
         charge = _wake_charge_text(recovery)
         if score is not None:
-            band = readiness_label(score)
-            factors = [str(item) for item in recovery.get("readiness_factors") or [] if item][:3]
             output.insert(0, _metric(
                 "readiness", "准备度", score, "score", digits=0,
-                detail="；".join([f"{band}（{DISPLAY_NORM} 是你的平常水平，60 及格）"] + factors + ([charge] if charge else [])),
+                detail=_readiness_detail(payload, recovery, score, charge),
             ))
         elif charge:
             output.insert(0, _metric(
-                "wake_charge", "晨起 Charge", recovery.get("wake_charge"), "score", digits=0,
+                "wake_charge", "Zepp 晨起 Charge", recovery.get("wake_charge"), "score", digits=0,
                 detail=charge.split("（", 1)[1].rstrip("）") if "（" in charge else None,
             ))
         rhr = _number(hrv.get("rhr_bpm"))
@@ -307,9 +336,12 @@ def _daily_metrics(payload: dict[str, Any], *, morning: bool) -> list[dict[str, 
             ))
         if _qualified_hrv(hrv):
             preferred_label = hrv.get("preferred_device_label")
+            comparison = _deviation_comparison(hrv.get("deviation"), payload)
+            if comparison and "HRV_UNUSUAL_HIGH" in current_body_signals(payload):
+                comparison["neutral_display"] = True
             output.append(_metric(
                 "hrv", "HRV", hrv.get("value_ms"), "ms", digits=0,
-                comparison=_deviation_comparison(hrv.get("deviation"), payload),
+                comparison=comparison,
                 detail=preferred_label if preferred_label != "Zepp 厂商汇总" else None,
             ))
         if len(output) < 3:
@@ -778,7 +810,13 @@ def _daily_alerts(payload: dict[str, Any], *, facts_only: bool) -> list[str]:
     if facts_only:
         metadata = _context(payload).get("delivery_metadata") or {}
         return ["本次同步未完整完成，仅使用已保存的数据。"] if metadata.get("sync_degraded") else []
-    return unique([str(item["summary"]) for item in payload.get("events") or [] if isinstance(item, dict) and item.get("lifecycle") != "RESOLVED" and item.get("summary")])[:3]
+    notice = current_body_notice(payload)
+    other = [
+        str(item["summary"]) for item in payload.get("events") or []
+        if isinstance(item, dict) and item.get("type") not in BODY_EVENTS
+        and item.get("lifecycle") != "RESOLVED" and item.get("summary")
+    ]
+    return unique(([notice] if notice else []) + other)[:3]
 
 
 def _range_text(value: Any, unit: str) -> str | None:
@@ -794,6 +832,15 @@ def _range_text(value: Any, unit: str) -> str | None:
 def _verified_safety_event(payload: dict[str, Any]) -> bool:
     safety_types = {"PAIN_OR_INJURY", "INJURY", "SAFETY_GATE", "SAFETY_EVENT"}
     return any(isinstance(event, dict) and event.get("lifecycle") != "RESOLVED" and str(event.get("type") or "").upper() in safety_types for event in payload.get("events") or [])
+
+
+def morning_action_label(decision: dict[str, Any]) -> str:
+    """A final rest or recovery session takes precedence over the earlier plan."""
+    action = decision.get("action")
+    primary = (decision.get("action_plan") or {}).get("primary_session") or {}
+    if action in {"TRAIN_HARD", "TRAIN_NORMAL", "TRAIN_LIGHT"} and primary.get("session_type") in {"REST", "RECOVERY"}:
+        return ACTION_LABELS[primary["session_type"]]
+    return decision.get("action_label") or "暂不生成训练建议"
 
 
 def _plan_suggestion(session: dict[str, Any], *, include_safety: bool) -> str | None:
@@ -820,7 +867,8 @@ def _daily_suggestions(payload: dict[str, Any]) -> list[str]:
     output = []
     if (_context(payload).get("delivery_metadata") or {}).get("retrospective"):
         return []
-    for key in ("primary_session", "optional_session"):
+    keys = ("primary_session",) if exercise_replaced(decision) else ("primary_session", "optional_session")
+    for key in keys:
         session = plan.get(key)
         if isinstance(session, dict):
             suggestion = _plan_suggestion(session, include_safety=include_safety)
@@ -835,7 +883,7 @@ def _daily_suggestions(payload: dict[str, Any]) -> list[str]:
         if primary.get("session_type") == "STRENGTH" and str(reason).startswith(("今天适合练", "避开"))
     ]
     weekly = _weekly_load_lines(payload, morning=True)
-    relationship = plan.get("session_relationship_label") if plan.get("optional_session") else None
+    relationship = plan.get("session_relationship_label") if "optional_session" in keys and plan.get("optional_session") else None
     return (
         unique(output)[:2] + (["；".join(muscles)] if muscles else [])
         + ([str(relationship)] if relationship and plan.get("session_relationship") == "ADDITION" else [])
@@ -850,7 +898,7 @@ def daily_coaching_sections(payload: Any) -> list[dict[str, Any]]:
     if metadata.get("facts_only") or metadata.get("retrospective"):
         return []
     decision = raw.get("decision") or {}
-    if decision.get("action") == "INSUFFICIENT_DATA":
+    if exercise_replaced(decision):
         return []
     plan = decision.get("action_plan") or {}
     training = (raw.get("features") or {}).get("training") or {}
@@ -898,25 +946,25 @@ def _weekly_load_lines(payload: dict[str, Any], *, morning: bool) -> list[str]:
     weekly = ((payload.get("features") or {}).get("training") or {}).get("weekly_load")
     if not isinstance(weekly, dict) or _number(weekly.get("target_load")) is None:
         return []
-    lines = [
-        (
-            f"本周负荷目标 {number(weekly['target_load'], 0)}，已完成 {number(weekly.get('done_load'), 0)}"
-            f"（{(_number(weekly.get('progress_ratio')) or 0):.0%}），{weekly.get('status_label', '')}"
-        )
-    ]
-    remaining = _number(weekly.get("remaining_load"))
-    if morning and _number(weekly.get("today_target_load")) is not None:
-        today = f"今天的份额约 {number(weekly['today_target_load'], 0)}"
-        primary = (((payload.get("decision") or {}).get("action_plan") or {}).get("primary_session") or {})
-        if _integer(weekly.get("today_minutes")) is not None and primary.get("session_type") == "RUNNING":
-            today_duration = minutes_text(weekly["today_minutes"])
-            if today_duration:
-                today += f"（跑步约 {today_duration}）"
-        lines.append(today + f"；本周还剩 {number(remaining, 0)}，计划分 {weekly.get('sessions_left')} 次完成")
-    elif not morning and remaining:
-        later_days = max(0, (_integer(weekly.get("days_left")) or 0) - 1)
-        if later_days:
-            lines.append(f"本周还剩 {number(remaining, 0)}，留给接下来的 {later_days} 天")
+    # The final session already contains its duration after all limits. A weekly
+    # estimate must never restore a longer run or tell the reader to catch up.
+    progress = f"本周负荷目标 {number(weekly['target_load'], 0)}"
+    if (done := number(weekly.get("done_load"), 0)) is not None:
+        progress += f"，已完成 {done}"
+        if (ratio := _number(weekly.get("progress_ratio"))) is not None:
+            progress += f"（{ratio:.0%}）"
+    lines = [progress]
+    if not restricted_training(payload) and weekly.get("status") != "CATCH_UP":
+        if weekly.get("status_label"):
+            lines[0] += f"，{weekly['status_label']}"
+        decision = payload.get("decision") or {}
+        if morning and decision.get("action") in {"TRAIN_NORMAL", "TRAIN_HARD"}:
+            if (target := number(weekly.get("today_target_load"), 0)) is not None:
+                lines.append(f"今天的份额约 {target}")
+        elif not morning and (remaining := _number(weekly.get("remaining_load"))):
+            later_days = max(0, (_integer(weekly.get("days_left")) or 0) - 1)
+            if later_days:
+                lines.append(f"本周还剩 {number(remaining, 0)}，留给接下来的 {later_days} 天")
     if _number(weekly.get("acute_chronic_ratio")) is not None and weekly.get("load_tier_label"):
         lines.append(f"近 7 天对近 4 周负荷比 {weekly['acute_chronic_ratio']:.2f}（{weekly['load_tier_label']}）")
     return lines
@@ -986,10 +1034,6 @@ def _review_advice(session: dict[str, Any]) -> list[str]:
     return unique([str(item) for item in (session.get("evaluation") or {}).get("suggestions") or [] if item and item not in routine])
 
 
-def _training_advice_allowed(payload: dict[str, Any]) -> bool:
-    return (payload.get("decision") or {}).get("action") not in {"REST", "RECOVERY", "INSUFFICIENT_DATA"}
-
-
 def _strength_review_restricted(session: dict[str, Any]) -> bool:
     soreness = _number(session.get("muscle_soreness"))
     rpe = _number(session.get("session_rpe"))
@@ -1006,7 +1050,7 @@ def _strength_display_section(payload: dict[str, Any]) -> dict[str, Any] | None:
     ]
     if not sessions:
         return None
-    allow_progression = _training_advice_allowed(payload) and not any(_strength_review_restricted(item) for item in sessions)
+    allow_progression = not restricted_training(payload) and not any(_strength_review_restricted(item) for item in sessions)
     facts: list[str] = []
     limitations: list[str] = []
     for session in sessions:
@@ -1057,7 +1101,7 @@ def _strength_display_section(payload: dict[str, Any]) -> dict[str, Any] | None:
             for suggestion in _review_advice(session):
                 facts.append('建议：' + suggestion)
     strength = training.get('strength') or {}
-    if _training_advice_allowed(payload):
+    if not restricted_training(payload):
         facts.extend(_strength_next_advice(strength))
     if not facts and not limitations:
         return None
@@ -1097,7 +1141,7 @@ def _running_display_section(payload: dict[str, Any]) -> dict[str, Any] | None:
             if current_hr is not None and reference_hr is not None:
                 parts.append(f"当前/对照平均心率 {number(current_hr, 0)} / {number(reference_hr, 0)} 次/分钟")
             facts.append("；".join(parts) + "。")
-    if _training_advice_allowed(payload):
+    if not restricted_training(payload):
         facts.extend('建议：' + item for item in _review_advice(session)[:1])
     if not facts:
         return None
@@ -1112,7 +1156,7 @@ def _running_display_section(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 def daily_presentation(payload: Any, *, morning: bool = False, facts_only: bool = False) -> dict[str, Any]:
     raw = payload_of(payload)
-    metrics = _daily_metrics(raw, morning=morning)
+    metrics = _daily_metrics(raw, morning=morning, facts_only=facts_only)
     if facts_only:
         factual_metrics = []
         for metric in metrics:
@@ -1128,7 +1172,7 @@ def daily_presentation(payload: Any, *, morning: bool = False, facts_only: bool 
         metrics = factual_metrics
     if morning:
         decision = {} if facts_only else raw.get("decision") or {}
-        action_label = decision.get("action_label") or "今天的安排"
+        action_label = morning_action_label(decision)
         headline = "已记录昨夜事实，今天暂不生成训练安排" if facts_only or decision.get("action") == "INSUFFICIENT_DATA" else f"今天安排：{action_label}"
         # Yesterday's workouts are listed once, in the morning's observed-training section.
         return {"headline": headline, "as_of": _as_of(raw), "metrics": metrics, "findings": [] if facts_only else _morning_findings(raw), "training": [], "suggestions": [] if facts_only else _daily_suggestions(raw), "alerts": _daily_alerts(raw, facts_only=facts_only)}

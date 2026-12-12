@@ -9,8 +9,6 @@ from vitalis.time import local_day
 
 from .contracts import DailyProfile, MorningBriefing
 from .public_reports import SYNC_PENDING_NOTICE, facts_only_notice
-from .report_presentation import daily_coaching_sections, daily_presentation, internal_sections
-from .report_recorded_context import sleep_timing_lines
 from .report_formatting import (
     baseline_text,
     clock_text,
@@ -28,10 +26,18 @@ from .report_formatting import (
     unique,
     value_with_unit,
 )
+from .report_presentation import (
+    daily_coaching_sections,
+    daily_presentation,
+    internal_sections,
+    morning_action_label,
+)
+from .report_recorded_context import sleep_timing_lines
+from .report_summary import current_body_notice, reader_briefing_summary
 
 _ACTION_CHANGING_EVENTS = {
     "RECOVERY_SUPPRESSED", "SLEEP_DEFICIT", "RHR_ELEVATED", "HRV_DROP",
-    "TRAINING_LOAD_SPIKE", "TRAINING_GAP", "BODY_SIGNAL_WARNING",
+    "TRAINING_LOAD_SPIKE", "TRAINING_GAP",
 }
 
 
@@ -45,23 +51,22 @@ class MorningBriefingEngine:
 
     def build_payload(self, daily: dict[str, Any], delivery_metadata: dict | None = None) -> dict[str, Any]:
         payload = payload_of(daily)
-        metadata = dict(delivery_metadata or payload.get("delivery_metadata") or {})
-        if metadata.get("facts_only"):
+        report_context = dict(payload.get("report_context") or {})
+        metadata = dict(delivery_metadata or payload.get("delivery_metadata") or report_context.get("delivery_metadata") or {})
+        if payload.get("facts_only") or metadata.get("facts_only"):
             return self._facts_only_payload(payload, metadata)
         sections = self._sections(payload)
-        report_context = dict(payload.get("report_context") or {})
         report_context["recorded_context"] = self._recorded_sleep_context(payload)
-        if delivery_metadata:
-            report_context["delivery_metadata"] = dict(delivery_metadata)
+        if metadata:
+            report_context["delivery_metadata"] = metadata
         presentation_payload = dict(payload)
         presentation_payload["report_context"] = report_context
         presentation = daily_presentation(presentation_payload, morning=True)
-        from .report_summary import reader_briefing_summary
         presentation["alerts"] = reader_briefing_summary(presentation_payload, kind="morning")
         presentation["findings"] = []
         observations = [fact for section in sections for fact in section["facts"]]
         reasons = self._reasons(payload)
-        cautions = self._cautions(payload, delivery_metadata or {})
+        cautions = self._cautions(payload, metadata)
         return {
             "schema_version": "4.0",
             "charts": payload.get("charts") or [],
@@ -70,7 +75,7 @@ class MorningBriefingEngine:
             "date": payload.get("date"),
             "generated_at": payload.get("generated_at"),
             "decision_action": (payload.get("decision") or {}).get("action", "INSUFFICIENT_DATA"),
-            "action_label": (payload.get("decision") or {}).get("action_label", "暂不生成训练建议"),
+            "action_label": morning_action_label(payload.get("decision") or {}),
             "action_plan": (payload.get("decision") or {}).get("action_plan") or {},
             "report_context": report_context,
             **presentation,
@@ -577,6 +582,8 @@ class MorningBriefingEngine:
         hrv = (payload.get("features") or {}).get("hrv") or {}
         if hrv.get("corroboration_affects_decision"):
             output.append("HRV 证据存在分歧，安排主要依据其他恢复与训练信号。")
+        if notice := current_body_notice(payload):
+            output.append(notice)
         for event in payload.get("events", []):
             if event.get("lifecycle") != "RESOLVED" and event.get("type") in _ACTION_CHANGING_EVENTS:
                 if event.get("summary"):

@@ -17,8 +17,8 @@ DateValue = date
 DAILY_SCHEMA_VERSION = "21.0"
 WEEKLY_SCHEMA_VERSION = "12.0"
 MONTHLY_SCHEMA_VERSION = "8.0"
-INTELLIGENCE_VERSION = "23.0"
-DECISION_POLICY_VERSION = "12.0"
+INTELLIGENCE_VERSION = "24.0"
+DECISION_POLICY_VERSION = "13.0"
 EVIDENCE_VERSION = "2026-09a"
 TRAINING_RESPONSE_SCHEMA_VERSION = "2.0"
 PERSONAL_MODEL_SCHEMA_VERSION = "3.0"
@@ -674,12 +674,14 @@ class RecoveryFeatures(BaseModel):
     vendor_provenance: dict[str, dict[str, Any]] = Field(default_factory=dict)
     wake_charge_provenance: dict[str, Any] = Field(default_factory=dict)
     readiness_component_provenance: dict[str, dict[str, Any]] = Field(default_factory=dict)
-    # Zepp Hybrid Charge on waking (the day's maximum) and the user's range
+    # Nearest observed Charge around waking and the user's comparable range
     # over the previous 60 days: median, 20th and 80th percentile.
     wake_charge: float | None = None
     wake_charge_reference: float | None = None
     wake_charge_low: float | None = None
     wake_charge_high: float | None = None
+    body_signal_inputs: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    readiness_confidence: ConfidenceBand = ConfidenceBand.NONE
     readiness_score: int | None = Field(default=None, ge=0, le=100)
     readiness_factors: list[str] = Field(default_factory=list)
     readiness_hrv_state: str | None = None
@@ -2017,8 +2019,8 @@ class SubjectiveFeedback(BaseModel):
 class DailyProfile(BaseModel):
     schema_version: Literal["21.0"] = DAILY_SCHEMA_VERSION
     analysis_run_id: str
-    intelligence_version: Literal["23.0"] = INTELLIGENCE_VERSION
-    decision_policy_version: Literal["12.0"] = DECISION_POLICY_VERSION
+    intelligence_version: Literal["24.0"] = INTELLIGENCE_VERSION
+    decision_policy_version: Literal["13.0"] = DECISION_POLICY_VERSION
     evidence_version: Literal["2026-09a"] = EVIDENCE_VERSION
     user_id: str
     date: DateValue
@@ -2039,6 +2041,7 @@ class DailyProfile(BaseModel):
 
 
 class ReportMetricComparison(BaseModel):
+    neutral_display: bool = False
     label: str
     reference_value: float | None = None
     change_percent: float | None = None

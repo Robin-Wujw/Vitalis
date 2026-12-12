@@ -186,7 +186,7 @@ def compute_composite_readiness(
     raw data or invents a missing component. Weights are renormalized across
     present components and the output remains shadow-only until promotion review.
     """
-    base_weights = {"hrv": 0.30, "sleep": 0.20, "rhr": 0.15, "charge": 0.20, "load": 0.15}
+    base_weights = {"hrv": 0.30, "sleep": 0.20, "rhr": 0.15, "load": 0.15}
     present: dict[str, float] = {}
     for name, value in component_scores.items():
         if name not in base_weights or value is None:
@@ -196,17 +196,17 @@ def compute_composite_readiness(
         if not 0 <= float(value) <= 100:
             raise ValueError("readiness component scores must be between 0 and 100")
         present[name] = float(value)
-    present = {name: value for name, value in present.items() if name in base_weights}
+    eligible = len({"sleep", "hrv", "rhr"}.intersection(present)) >= 2
     missing = sorted(set(base_weights) - set(present))
     total = sum(base_weights[name] for name in present)
     weights = {
         name: round(base_weights[name] / total, 6)
         for name in present
-    } if total else {}
-    score = round(sum(present[name] * weights[name] for name in present)) if present else None
+    } if eligible else {}
+    score = round(sum(present[name] * weights[name] for name in weights)) if eligible else None
     drivers = [
         f"{name} {present[name]:.0f} 分（权重 {weights[name] * 100:.0f}%）"
-        for name in sorted(present, key=lambda key: abs(present[key] - 50), reverse=True)[:3]
+        for name in sorted(weights, key=lambda key: abs(present[key] - 50), reverse=True)[:3]
     ]
     low, high = hrv_normal_range or (None, None)
     hrv_state = "unavailable"
@@ -239,11 +239,11 @@ def compute_composite_readiness(
         coverage={"component_count": len(present), "required_component_count": len(base_weights)},
         confidence=ConfidenceBand.LOW if score is not None else ConfidenceBand.NONE,
         drivers=drivers,
-        note=("缺少部分分项，已按剩余分项重新分配权重。" if missing else None),
+        note=("缺少部分分项，已按剩余分项重新分配权重。" if missing and eligible else None),
         refusal_reason=(OpenHealthRefusalReason(
             code="MISSING_READINESS_COMPONENTS",
-            detail="没有一个合资格的准备度分项。",
-            missing_inputs=list(base_weights),
+            detail="昨夜睡眠、HRV 和静息心率至少需要两项可比较的数据。",
+            missing_inputs=sorted({"sleep", "hrv", "rhr"} - set(present)),
         ) if score is None else None),
         provenance=[OpenHealthProvenance(
             source="vitalis", source_scope="qualified_daily_features",

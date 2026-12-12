@@ -1,34 +1,23 @@
-"""Daily readiness score and body-signal warning.
-
-Both ran as shadow modules until the user reviewed 60 days of replayed
-results (2026-10-14) and confirmed them for the morning report.  The score
-and its factors lead the key records, and its band sets the recovery state
-the training plan follows (the user asked for this on 2026-10-14 after
-seeing v2 on real mornings); the signal vote is kept for comparison.  A
-warning lowers the day's intensity.  The off-peak batch still
-records both for tracking.
-
-Components score 50 at the user's own norm.  The displayed score reads like
-a grade, as the user asked (2026-10-14): the personal norm is 70, 60 is a
-pass, 75 "fair" and 85 "good"; the transform is linear, so it keeps the
-order of days.
-"""
+"""Comparable overnight signals, a relative score and independent safety limits."""
 
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from math import log
 from statistics import fmean, median
 
+from vitalis.time import local_clock_at
+
 from .baseline import BaselineEngine
-from .contracts import Availability, BaselineStats
+
+from .contracts import Availability, BaselineStats, ConfidenceBand, RecoveryState
 from .events import detect_body_signal_warning
 from .open_health.readiness import compute_composite_readiness
 from .profile import RawDailyProfile, SeriesPoint
 
-READINESS_VERSION = "readiness-2"
-BODY_SIGNAL_VERSION = "body-signal-1"
+READINESS_VERSION = "readiness-3"
+BODY_SIGNAL_VERSION = "body-signal-2"
 # Displayed score: 70 + 0.9 x (composite - 50), so the personal norm is 70.
 DISPLAY_NORM = 70
 DISPLAY_SCALE = 0.9
@@ -154,7 +143,7 @@ def _canonical_daily(
 
 
 def _robust(values: list[float]) -> tuple[float, float] | None:
-    if len(values) < 7:
+    if len(values) < 14:
         return None
     center = median(values)
     spread = 1.4826 * median(abs(value - center) for value in values)
@@ -170,31 +159,35 @@ WAKE_CHARGE_MIN_DAYS = 14
 
 
 def _wake_charge_selection(raw: RawDailyProfile) -> tuple[dict[date, float], dict]:
+    # A daily maximum may have occurred hours after waking. Daily features
+    # lack the wake sample and cannot be used for this comparison.
+    wakes = {d: local_clock_at(d, record.get("wake_time"), raw.timezone_name)
+             for d, record in raw.sleep_by_day.items()}
+    def distance(point):
+        instant = point.observed_at
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=timezone.utc)
+        return abs(instant - wakes[point.day]), instant
+
     points = [
         point for point in raw.series.get("hybrid_charge", [])
-        # A vendor daily summary is not a reading on waking.
-        if not point.is_daily_summary
-        and (point.is_daily_feature or isinstance(point.observed_at, datetime))
+        if not point.is_daily_summary and not point.is_daily_feature
+        and isinstance(point.observed_at, datetime) and wakes.get(point.day) is not None
+        and distance(point)[0] <= timedelta(minutes=15)
     ]
     selected, provenance = select_analysis_stream(
         points, raw.day - timedelta(days=WAKE_CHARGE_DAYS), raw.day, metric="hybrid_charge",
     )
-    by_day: dict[date, float] = {}
-    for point in selected:
-        value = point.maximum if point.maximum is not None else point.value
-        if value is not None and value > by_day.get(point.day, float("-inf")):
-            by_day[point.day] = float(value)
-    provenance["aggregation"] = "same_stream_daily_maximum"
+    by_day = {}
+    for point in sorted(selected, key=distance):
+        by_day.setdefault(point.day, float(point.value))
+    provenance["aggregation"] = "nearest_wake_sample_within_15_minutes"
+    provenance["wake_at"] = wakes[raw.day].isoformat() if wakes.get(raw.day) else None
     return by_day, provenance
 
 
 def wake_charge_daily(raw: RawDailyProfile) -> dict[date, float]:
-    """Daily wake proxy from one stream across the complete 60-day baseline.
-
-    Keep the established daily-maximum proxy, but never take the maximum of
-    different devices or borrow another stream's history. Daily features carry
-    a stream's maximum; detail days use only that stream's timestamped samples.
-    """
+    """Comparable wake-time observations from a single timed stream."""
     return _wake_charge_selection(raw)[0]
 
 
@@ -221,12 +214,38 @@ def wake_charge_summary(raw: RawDailyProfile) -> dict:
 
 
 
+def unusual_high_hrv(daily: dict[date, float], day: date) -> dict | None:
+    history = [v for d, v in daily.items() if day - timedelta(days=28) <= d < day]
+    if day not in daily or len(history) < 21:
+        return None
+    center, spread = _robust(history)
+    if not spread or not center:
+        return None
+    z = (daily[day] - center) / spread
+    percent = (daily[day] - center) * 100 / center
+    if z < 2.5 or percent < 20:
+        return None
+    return {"robust_z": round(z, 2), "percent": round(percent, 1),
+            "baseline": center, "reference_days": len(history),
+            "window_days": 28, "coverage_ratio": round(len(history) / 28, 4)}
+
+
 def _hrv_component(raw: RawDailyProfile) -> dict:
     day = raw.day
     metric, daily, provenance = _canonical_daily(
-        raw, ("sleep_hrv", "hrv_rmssd"), day - timedelta(days=HRV_RANGE_DAYS + HRV_MEAN_DAYS), day,
+        raw, ("sleep_hrv",), day - timedelta(days=HRV_RANGE_DAYS + HRV_MEAN_DAYS), day,
     )
-    ln_daily = {item: log(value) for item, value in daily.items() if value > 0}
+    # An extreme rise has no reliable favourable interpretation. The same
+    # exclusion is used for the vote and the explanatory event.
+    outlier = unusual_high_hrv(daily, day)
+    if day not in daily or outlier:
+        return {"metric": metric, "score": None, "outlier": outlier, "provenance": provenance}
+    # Qualify each earlier night against only what preceded that night.
+    # Recheck the 7-day means, including the preceding streak, so a spike
+    # cannot silently become a bonus the following morning.
+    excluded = {d for d in daily if day - timedelta(days=20) <= d < day and unusual_high_hrv(daily, d)}
+    provenance["excluded_high_days"] = sorted(d.isoformat() for d in excluded)
+    ln_daily = {item: log(value) for item, value in daily.items() if value > 0 and item not in excluded}
 
     def mean7(end: date) -> float | None:
         values = [ln_daily[end - timedelta(days=offset)] for offset in range(HRV_MEAN_DAYS)
@@ -243,19 +262,18 @@ def _hrv_component(raw: RawDailyProfile) -> dict:
     center, spread = stats
     low, high = center - HRV_RANGE_SD * spread, center + HRV_RANGE_SD * spread
     streak = 0
+    direction = current > high
     for offset in range(0, 14):
         value = mean7(day - timedelta(days=offset))
-        if value is None or low <= value <= high:
+        if value is None or low <= value <= high or (value > high) != direction:
             break
         streak += 1
     z_week = (current - center) / spread
-    # The 7-day mean alone trails a recovery by about a week; last night's
-    # value carries half the weight when it exists.
-    z_night = (ln_daily[day] - center) / spread if day in ln_daily else None
-    z = z_week if z_night is None else (z_week + z_night) / 2
-    if z_night is not None and z_night >= 0.75:
+    z_night = (ln_daily[day] - center) / spread
+    z = (z_week + z_night) / 2
+    if z_night >= 0.75:
         sentence = "昨晚 HRV 高于你平时"
-    elif z_night is not None and z_night <= -0.75:
+    elif z_night <= -0.75:
         sentence = "昨晚 HRV 低于你平时"
     else:
         sentence = (
@@ -282,7 +300,7 @@ def _sleep_component(raw: RawDailyProfile) -> dict:
         return {"score": None, "provenance": provenance}
     need, spread = stats
     z = (duration[day] - need) / spread if spread else 0.0
-    # Net 7-day debt: a long night pays back a short one.
+    # Net difference from observed habit, not a physiological sleep requirement.
     debt_hours = max(0.0, sum(
         need - duration[item] for item in duration if day - timedelta(days=6) <= item <= day
     )) / 60
@@ -302,6 +320,8 @@ def _sleep_component(raw: RawDailyProfile) -> dict:
         sentence = "昨晚睡得比你平时少"
     elif bedtime_spread is not None and bedtime_spread > 45:
         sentence = "近一周入睡时间不太规律"
+    elif z >= 0.75:
+        sentence = "昨晚睡得比你平时多"
     else:
         sentence = "睡眠时长接近你平时的水平"
     return {
@@ -313,7 +333,7 @@ def _sleep_component(raw: RawDailyProfile) -> dict:
 
 def _rhr_component(raw: RawDailyProfile) -> dict:
     day = raw.day
-    _, daily, provenance = _canonical_daily(raw, ("sleep_rhr", "resting_hr"), day - timedelta(days=28), day)
+    _, daily, provenance = _canonical_daily(raw, ("sleep_rhr",), day - timedelta(days=28), day)
     stats = _robust([value for item, value in daily.items() if item < day])
     if day not in daily or stats is None or stats[1] == 0:
         return {"score": None, "provenance": provenance}
@@ -327,15 +347,23 @@ def _rhr_component(raw: RawDailyProfile) -> dict:
 
 
 def _load_component(raw: RawDailyProfile) -> dict:
-    day = raw.day
-    _, load, provenance = _canonical_daily(raw, ("training_load",), day - timedelta(days=27), day)
-    if not load:
+    from .weekly_load import sum_load, verified_days
+
+    end = raw.day - timedelta(days=1)
+    start = raw.day - timedelta(days=28)
+    verified = verified_days(raw)
+    eligible = sum(start <= d <= end for d in verified)
+    provenance = {
+        "source": "zepp", "source_scope": "workout_summary", "metric": "training_load",
+        "unit": "load", "window_start": start.isoformat(), "window_end": end.isoformat(),
+        "distinct_days": eligible, "coverage_ratio": round(eligible / 28, 4),
+        "sample_count": sum(start <= d <= end for d in raw.training_by_day),
+    }
+    total = sum_load(raw, start, end, verified) if eligible == 28 else None
+    if total is None or total <= 0:
         return {"score": None, "provenance": provenance}
-    acute = sum(value for item, value in load.items() if item > day - timedelta(days=7)) / 7
-    chronic = sum(load.values()) / 28
-    if chronic <= 0:
-        return {"score": None, "provenance": provenance}
-    ratio = acute / chronic
+    recent = sum_load(raw, end - timedelta(days=6), end, verified)
+    ratio = recent * 4 / total
     sentence = (
         "近 7 天负荷明显高于近 4 周平均" if ratio > 1.3
         else "近 7 天负荷低于近 4 周平均" if ratio < 0.8
@@ -348,22 +376,6 @@ def _load_component(raw: RawDailyProfile) -> dict:
             "provenance": provenance}
 
 
-def _charge_component(raw: RawDailyProfile) -> dict:
-    by_day, provenance = _wake_charge_selection(raw)
-    history = [value for day, value in by_day.items()
-               if raw.day - timedelta(days=WAKE_CHARGE_DAYS) <= day < raw.day]
-    stats = _robust(history) if len(history) >= WAKE_CHARGE_MIN_DAYS else None
-    if raw.day not in by_day or stats is None or stats[1] == 0:
-        return {"score": None, "provenance": provenance}
-    z = (by_day[raw.day] - stats[0]) / stats[1]
-    sentence = (
-        "晨起 Charge 低于你平时" if z <= -0.75 else "晨起 Charge 高于你平时" if z >= 0.75
-        else "晨起 Charge 接近你平时"
-    )
-    return {"score": _clamp(50 + 15 * z), "z": round(z, 2), "value": by_day[raw.day],
-            "sentence": sentence, "provenance": provenance}
-
-
 def readiness_score(raw: RawDailyProfile) -> dict:
     """0–100 readiness from HRV status, sleep, resting HR and recent load."""
     components = {
@@ -371,7 +383,6 @@ def readiness_score(raw: RawDailyProfile) -> dict:
         "sleep": _sleep_component(raw),
         "rhr": _rhr_component(raw),
         "load": _load_component(raw),
-        "charge": _charge_component(raw),
     }
     hrv = components["hrv"]
     insight = compute_composite_readiness(
@@ -384,15 +395,18 @@ def readiness_score(raw: RawDailyProfile) -> dict:
     )
     present = {
         name: item for name, item in components.items()
-        if item.get("score") is not None and name != "charge"
+        if item.get("score") is not None
     }
     factors = [
         item["sentence"]
         for _, item in sorted(present.items(), key=lambda pair: abs(pair[1]["score"] - 50), reverse=True)[:3]
     ]
     composite = insight.payload.composite_score
+    confidence = (ConfidenceBand.NONE if composite is None else
+                  ConfidenceBand.HIGH if len(present) == 4 else
+                  ConfidenceBand.MODERATE if len(present) == 3 else ConfidenceBand.LOW)
     return {
-        "version": READINESS_VERSION,
+        "version": READINESS_VERSION, "confidence": confidence.value,
         "insight": insight.model_dump(mode="json"),
         "composite": composite,
         "score": display_score(composite),
@@ -404,30 +418,30 @@ def readiness_score(raw: RawDailyProfile) -> dict:
 
 BODY_SIGNALS = {
     # signal name: (metrics in priority order, direction that signals strain)
-    "resting_hr": (("sleep_rhr", "resting_hr"), "above"),
-    "hrv": (("sleep_hrv", "hrv_rmssd"), "below"),
+    "resting_hr": (("sleep_rhr",), "above"),
+    "hrv": (("sleep_hrv",), "below"),
     "respiratory_rate": (("respiratory_rate",), "above"),
     "skin_temperature_delta": (("skin_temp_delta",), "above"),
-    "spo2": (("spo2",), "below"),
 }
 
 
-def body_signal_inputs(raw: RawDailyProfile) -> dict[str, dict]:
-    """Two-night deviations from each signal's own 28-night range.
-
-    A signal counts only when both of the last two nights deviate the same way.
-    """
+def body_signal_inputs(raw: RawDailyProfile, *, nights: int = 2) -> dict[str, dict]:
+    """Use the 28 nights strictly before the observation window."""
     day = raw.day
+    first = day - timedelta(days=nights - 1)
+    start = first - timedelta(days=28)
+    observations = [first + timedelta(days=i) for i in range(nights)]
     output = {}
-    for name, (metrics, _) in BODY_SIGNALS.items():
-        metric, daily, provenance = _canonical_daily(raw, metrics, day - timedelta(days=30), day)
-        nights = [day - timedelta(days=1), day]
-        reference = [
-            value for item, value in daily.items()
-            if nights[0] - timedelta(days=28) <= item < nights[0]
-        ]
-        if metric is None or any(night not in daily for night in nights) or len(reference) < 14:
-            output[name] = {"status": "INSUFFICIENT", "metric": metric, "provenance": provenance}
+    for name, (metrics, adverse) in BODY_SIGNALS.items():
+        metric, daily, provenance = _canonical_daily(raw, metrics, start, day)
+        reference = [v for d, v in daily.items() if d < first]
+        item = output[name] = {
+            "status": "INSUFFICIENT", "metric": metric, "provenance": provenance,
+            "reference_start": start.isoformat(), "reference_end": (first - timedelta(days=1)).isoformat(),
+            "reference_days": len(reference), "coverage_ratio": round(len(reference) / 28, 4),
+            "nights": nights, "adverse": adverse,
+        }
+        if any(d not in daily for d in observations) or len(reference) < 14:
             continue
         center = median(reference)
         baseline = BaselineStats(
@@ -435,43 +449,35 @@ def body_signal_inputs(raw: RawDailyProfile) -> dict[str, dict]:
             source=provenance["source"], source_scope=provenance["source_scope"],
             device_id=provenance["device_id"], unit=provenance["unit"],
             window_days=28, sample_count=len(reference), distinct_days=len(reference),
-            minimum_days=14, coverage_ratio=round(len(reference) / 28, 4),
+            minimum_days=14, coverage_ratio=item["coverage_ratio"],
             median=center, mad=median(abs(value - center) for value in reference),
             reference_value=center,
         )
-        deviations = [BaselineEngine.deviation(daily[night], baseline) for night in nights]
-        directions = {item.direction for item in deviations}
-        # A temperature delta is already a difference around zero; a percentage
-        # of it is meaningless, so it qualifies by robust z only.
+        deviations = [BaselineEngine.deviation(daily[d], baseline) for d in observations]
+        directions = {v.direction for v in deviations}
         percents = [] if metric in _SIGNED_METRICS else [
-            item.percent for item in deviations if item.percent is not None
+            v.percent for v in deviations if v.percent is not None
         ]
-        zs = [item.robust_z for item in deviations if item.robust_z is not None]
-        output[name] = {
-            "status": "AVAILABLE",
-            "metric": metric,
-            "direction": directions.pop() if len(directions) == 1 else "near",
-            "percent": round(fmean(percents), 2) if len(percents) == 2 else None,
-            "robust_z": round(fmean(zs), 2) if len(zs) == 2 else None,
-            "values": [round(daily[night], 3) for night in nights],
-            "baseline": round(center, 3), "provenance": provenance,
-        }
+        zs = [v.robust_z for v in deviations if v.robust_z is not None]
+        item.update(
+            status="AVAILABLE", direction=directions.pop() if len(directions) == 1 else "near",
+            percent=round(fmean(percents), 2) if len(percents) == nights else None,
+            robust_z=round(fmean(zs), 2) if len(zs) == nights else None,
+            values=[round(daily[d], 3) for d in observations], baseline=round(center, 3),
+        )
     return output
 
 
 def body_signal_warning(raw: RawDailyProfile) -> dict:
-    """Warn when two or more body signals leave their personal range together.
-
-    It never names a disease; the morning report only lowers the intensity.
-    """
     inputs = body_signal_inputs(raw)
-    event = detect_body_signal_warning(raw.user_id, raw.day, inputs)
+    nightly = body_signal_inputs(raw, nights=1)
+    warning = detect_body_signal_warning(raw.user_id, raw.day, inputs)
+    event = warning or detect_body_signal_warning(raw.user_id, raw.day, nightly, watch=True)
     return {
-        "version": BODY_SIGNAL_VERSION,
-        "event": event,
-        "warning": event is not None,
+        "version": BODY_SIGNAL_VERSION, "event": event, "warning": warning is not None,
+        "watch": event is not None and warning is None,
         "evidence": [item.model_dump(mode="json") for item in event.evidence] if event else [],
-        "inputs": inputs,
+        "inputs": inputs, "nightly": nightly,
     }
 
 
@@ -507,30 +513,38 @@ def readiness_label(score: int | None) -> str | None:
 
 
 def apply_readiness(recovery, readiness: dict):
-    """Let the displayed score's band set the recovery state the plan follows.
+    """A score may tighten the decision, never erase an adverse vote."""
+    from .localization import AVAILABILITY_LABELS, DRIVER_LABELS, RECOVERY_LABELS, labels
 
-    The signal vote stays in ``vote_state`` for comparison; without a score
-    the vote still decides.
-    """
-    from .contracts import RecoveryState
-    from .localization import RECOVERY_LABELS
-
+    components = readiness.get("components") or {}
+    hrv = components.get("hrv", {})
+    if hrv.get("outlier"):
+        positive = [v for v in recovery.positive_signals if v != "HRV_ABOVE_BASELINE"]
+        recovery = recovery.model_copy(update={
+            "positive_signals": positive, "positive_signal_labels": labels(positive, DRIVER_LABELS),
+        })
     score = readiness.get("score")
-    update = {
-        "readiness_score": score,
+    band = readiness_band(score)
+    state = recovery.state
+    if state not in {RecoveryState.SUPPRESSED, RecoveryState.INSUFFICIENT_DATA} and band:
+        state = RecoveryState(band)
+    if components and score is None and state != RecoveryState.SUPPRESSED:
+        state = RecoveryState.INSUFFICIENT_DATA
+    status = Availability.INSUFFICIENT_DATA if state == RecoveryState.INSUFFICIENT_DATA else Availability.AVAILABLE
+    if state == RecoveryState.GOOD and (recovery.negative_signals or hrv.get("outlier")
+                                       or readiness.get("confidence") == ConfidenceBand.LOW):
+        state = RecoveryState.NORMAL
+    provenance = {name: item["provenance"] for name, item in components.items() if item.get("provenance")}
+    if hrv.get("outlier"):
+        provenance["hrv"] = {**provenance["hrv"], "outlier": hrv["outlier"]}
+    return recovery.model_copy(update={
+        "vote_state": recovery.state, "state": state, "state_label": RECOVERY_LABELS[state.value],
+        "status": status, "status_label": AVAILABILITY_LABELS[status.value],
+        "readiness_score": score, "readiness_confidence": ConfidenceBand(readiness.get("confidence", "NONE")),
         "readiness_factors": list(readiness.get("factors") or []),
         "readiness_hrv_state": readiness.get("hrv_state"),
-        "readiness_component_provenance": {
-            name: item["provenance"] for name, item in (readiness.get("components") or {}).items()
-            if item.get("provenance")
-        },
+        "readiness_component_provenance": provenance,
         "readiness_missing_components": list(
             ((readiness.get("insight") or {}).get("payload") or {}).get("missing_components") or []
         ),
-        "vote_state": recovery.state,
-    }
-    band = readiness_band(score)
-    if band is not None:
-        state = RecoveryState(band)
-        update.update(state=state, state_label=RECOVERY_LABELS[state.value], status=Availability.AVAILABLE)
-    return recovery.model_copy(update=update)
+    })

@@ -140,7 +140,7 @@ def test_multisignal_suppression_produces_rest_with_explanation():
     assert len(decision.drivers) >= 3
 
 
-def test_good_recovery_and_low_load_can_produce_hard_training():
+def test_good_recovery_alone_does_not_label_easy_session_as_hard():
     _, sleep_state, _, training, recovery, decision = _analyze(
         _with_genuinely_low_recent_load(
             _profile(hrv_today=62, rhr_today=50, sleep_today=510, load_today=0)
@@ -149,7 +149,7 @@ def test_good_recovery_and_low_load_can_produce_hard_training():
     assert sleep_state == SleepState.ABOVE_BASELINE
     assert training.load_state == LoadState.LOW
     assert recovery.state == RecoveryState.GOOD
-    assert decision.action == DecisionAction.TRAIN_HARD
+    assert decision.action == DecisionAction.TRAIN_NORMAL
 
 
 def test_missing_today_training_record_does_not_make_the_recent_week_low():
@@ -530,7 +530,7 @@ def test_decision_returns_primary_running_and_optional_strength_plan():
     raw.workouts = []
     *_, decision = _analyze(raw)
 
-    assert decision.action_label == "高负荷训练"
+    assert decision.action_label == "正常训练"
     assert decision.confidence_label in {"中等", "较高"}
     action_plan = decision.action_plan
     assert action_plan.goal_label == "综合健康优先，跑步与力量并行"
@@ -821,7 +821,7 @@ def test_recent_leg_session_suppresses_quality_run_conflict():
 
     *_, decision = _analyze(raw)
 
-    assert decision.action == DecisionAction.TRAIN_HARD
+    assert decision.action == DecisionAction.TRAIN_NORMAL
     assert decision.action_plan.primary_session.session_type == "RUNNING"
     assert decision.action_plan.primary_session.title == "轻松跑"
     assert "近 48 小时已有腿部力量训练，今天不安排高强度跑。" in (

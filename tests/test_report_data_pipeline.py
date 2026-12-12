@@ -46,7 +46,9 @@ def synthetic_pipeline_example(*, morning=False, explicit_strength=True, history
                     observed_fields=["steps", "calories", "distance_km", "resting_hr"],
                 ) if include_activity else None,
             ))
-            values = [("sleep_hrv", 64, "ms"), ("sleep_rhr", 57, "bpm")]
+            # Provide a measurable personal range without adding a workout today.
+            variation = 0 if offset == 0 else (-1) ** offset
+            values = [("sleep_hrv", 64 + 3 * variation, "ms"), ("sleep_rhr", 57 + 2 * variation, "bpm")]
             if include_activity:
                 values += [("steps", 8200, "steps"), ("calories", 700, "kcal"),
                            ("active_minutes", 48, "min"), ("distance", 6200, "m")]
@@ -206,6 +208,7 @@ def test_stored_observations_reach_analysis_and_all_four_reports():
 def test_morning_pipeline_does_not_require_a_workout_today():
     analyzed = synthetic_pipeline_example(morning=True)
     assert analyzed.daily.features.training.today_workouts is None
+    assert analyzed.daily.features.recovery.readiness_score is not None
     assert analyzed.daily.report_context["target_day_complete"] is False
     report = MorningBriefingEngine().build(analyzed.daily)
     assert report.action_plan.primary_session is not None

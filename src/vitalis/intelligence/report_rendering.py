@@ -12,10 +12,11 @@ from html.parser import HTMLParser
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from .public_reports import PublicReportView, report_presentation, to_public_report_view
+from .public_reports import EVENING_CUTOFF_NOTICE, PublicReportView, report_presentation, to_public_report_view
 from .report_formatting import minutes_text, number, payload_of, timestamp_text
+from .report_review import REVIEW_SECTIONS
 
-RENDERER_VERSION = "8.0"
+RENDERER_VERSION = "9.0"
 ReportTarget = Literal["markdown", "html"]
 _MEDIA_TYPES = {"markdown": "text/markdown", "html": "text/html"}
 _LABELS = {"morning": "晨报", "daily": "日报", "evening": "晚报", "weekly": "周报", "monthly": "月报"}
@@ -134,7 +135,10 @@ def _subtitle(payload: dict[str, Any]) -> str:
         shown = timestamp_text(cutoff, context.get("timezone") or "UTC")
         if re.search(r" [+-]\d{4}$", shown):
             shown = shown.rsplit(" ", 1)[0]
-        period += f" · 数据截至 {shown}"
+        if payload.get("kind") in {"daily", "evening"} and shown.startswith(period + " "):
+            period = f"数据截至 {shown}"
+        else:
+            period += f" · 数据截至 {shown}"
     else:
         period += " · 数据截至时间未记录"
     period += f" · {_SOURCE_MODE_LABELS.get(payload['source_mode'], '来源模式未标记')}"
@@ -290,11 +294,16 @@ def _fact_items(lines: list[str]) -> list[Item]:
 def _workout_units(workout: dict[str, Any], zone: str, *, facts_only: bool) -> list[tuple[int, list[Item]]]:
     info = [str(workout.get("date") or "")]
     if workout.get("started_at"):
-        info.append(timestamp_text(workout["started_at"], zone, short=True))
-    if workout.get("duration_minutes") is not None:
+        started = timestamp_text(workout["started_at"], zone)
+        if info[0] and started.startswith(info[0] + " "):
+            info = [started[:16]]
+        else:
+            info.append(timestamp_text(workout["started_at"], zone, short=True))
+    facts = workout.get("facts") or []
+    if workout.get("duration_minutes") is not None and not any(line.startswith("全程时间 ") for line in facts):
         info.append(_value(workout["duration_minutes"], "min"))
     summary = [("note", " · ".join(part for part in info if part))]
-    summary.extend(("row", str(item)) for item in workout.get("facts") or [])
+    summary.extend(("row", str(item)) for item in facts)
     units = [(_UNIT_RANKS["fact"], summary)]
     for exercise in workout.get("exercises") or []:
         items = [("strong", str(exercise.get("name") or "未识别动作"))]
@@ -356,16 +365,37 @@ def _shown_section(section: dict[str, Any], kind: str) -> bool:
     return key not in _AUDIT_SECTIONS and bool(section.get("display") or key in _PERIOD_SECTIONS.get(kind, set()))
 
 
+def _review_block(section: dict) -> _Section:
+    # A measured value, its reference and its coverage caveat travel together
+    # even when a transport budget forces an omission.
+    items = [("paragraph", text) for text in section.get("interpretation") or []]
+    for text in section.get("facts") or []:
+        fields = text.split("｜")
+        items.append(("comparison_row", fields) if len(fields) == 3 else ("row", text))
+    items.extend(("note", text) for text in section.get("limitations") or [])
+    if section["key"] == "display_daytime":
+        items.insert(0, ("h2", section["title"]))
+        return _Section([("block_start", "")], [(_UNIT_RANKS["finding"], items)], [("block_end", "")])
+    return _block(section["title"], [(_UNIT_RANKS["finding"], items)])
+
+
 def _report_sections(view: dict[str, Any], presentation: dict[str, Any]) -> tuple[list[Item], list[_Section]]:
     """Lay out the curated report content: key records, plan, changes, training, period sections."""
     kind = view["kind"]
     facts_only = bool(view.get("facts_only"))
     zone = (view.get("report_context") or {}).get("timezone") or "UTC"
     notices = [str(item) for item in [*(view.get("summary") or []), *(view.get("alerts") or [])]]
+    footnotes = []
+    if kind == "evening" and not facts_only and EVENING_CUTOFF_NOTICE in notices:
+        notices.remove(EVENING_CUTOFF_NOTICE)
+        footnotes.append(("note", EVENING_CUTOFF_NOTICE))
     quality = view.get("data_quality") or {}
     if kind == "daily" and quality.get("status"):
         label = quality.get("status_label") or _QUALITY_LABELS.get(quality["status"], "资格未确认")
-        notices.append(f"数据质量：{label}")
+        if quality["status"] == "SUFFICIENT":
+            footnotes.append(("note", "数据质量：主要记录齐全。"))
+        else:
+            notices.append(f"数据质量：{label}")
     suggestions = [("paragraph", str(item)) for item in view.get("suggestions") or []]
     from .chart_contracts import Chart
     from .charts import select_report_charts
@@ -375,14 +405,18 @@ def _report_sections(view: dict[str, Any], presentation: dict[str, Any]) -> tupl
     sections = []
     if notices:
         variant = "brief" if kind in {"morning", "evening"} and not facts_only else "alert" if view.get("summary") or view.get("alerts") else "status"
-        heading = [("h2", "今天怎么安排" if kind == "morning" else "今晚与明天")] if variant == "brief" else []
+        heading = [("h2", "今天怎么安排" if kind == "morning" else "今晚重点")] if variant == "brief" else []
         sections.append(_Section([("block_start", variant), *heading],
                                  [(_UNIT_RANKS["finding"], [("paragraph", line)]) for line in notices],
                                  [("block_end", "")]))
+    reviews = [section for section in presentation.get("sections") or []
+               if section.get("key") in REVIEW_SECTIONS and section.get("display") and not facts_only]
+    sections.extend(_review_block(section) for section in reviews if section["key"] != "display_daytime_context")
     records = _record_units(presentation.get("metrics") or [], facts_only=facts_only)
     if records:
         sections.append(_Section([("block_start", "bare"), ("h2", "关键记录"), ("tiles_start", "")], records,
                                  [("tiles_end", ""), ("block_end", "")]))
+    sections.extend(_review_block(section) for section in reviews if section["key"] == "display_daytime_context")
     if kind == "morning" and suggestions:
         sections.append(_block("今天的重点", [], suggestions, variant="plan"))
     findings = [] if facts_only else list(dict.fromkeys(str(item) for item in presentation.get("findings") or []))
@@ -396,7 +430,7 @@ def _report_sections(view: dict[str, Any], presentation: dict[str, Any]) -> tupl
             sections.append(_block(str(workout.get("title") or "训练记录"), _workout_units(workout, zone, facts_only=facts_only)))
     shown = set(findings)
     for section in presentation.get("sections") or []:
-        if not _shown_section(section, kind):
+        if section.get("key") in REVIEW_SECTIONS or not _shown_section(section, kind):
             continue
         lines = {key: [] for key in ("facts", "interpretation", "limitations")}
         for key, values in lines.items():
@@ -424,6 +458,8 @@ def _report_sections(view: dict[str, Any], presentation: dict[str, Any]) -> tupl
         if key not in inserted_charts:
             sections.append(_block("昨夜睡眠" if key == "sleep" else "压力记录", [
                 (_UNIT_RANKS["fact"], [("microchart", _microchart_payload(chart, view.get("as_of")))])]))
+    if footnotes:
+        sections.append(_Section(footnotes, [], []))
     return [], sections
 
 
@@ -577,6 +613,9 @@ def _markdown_line(kind: str, payload: Any) -> str | None:
         return None
     if kind == "record":
         return "\n\n".join([f"**{_markdown(payload['heading'])}**", *(_markdown(note) for note in payload["notes"])])
+    if kind == "comparison_row":
+        label, value, reference = map(_markdown, payload)
+        return f"{label}　{value}　{reference}"
     if kind == "zones":
         return "\n\n".join(_markdown(text) for _, _, text in payload)
     if kind == "sleep_stats":
@@ -722,6 +761,15 @@ def _html_line(kind: str, payload: Any) -> str:
         return _html_record(payload)
     if kind == "row":
         return _html_row(payload)
+    if kind == "comparison_row":
+        label, value, reference = map(escape, payload)
+        return (
+            f'<p style="display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 6px;margin:0;padding:8px 0;'
+            f'border-top:1px solid {_HAIR};font-size:13px;color:{_SUB};font-variant-numeric:tabular-nums">'
+            f'<span style="flex:1 0 81px">{label}</span> '
+            f'<strong style="flex:1 0 80px;font-size:15px;color:{_INK}">{value}</strong> '
+            f'<span style="flex:1 0 112px;text-align:right">{reference}</span></p>'
+        )
     if kind == "sleep_stats":
         return _html_sleep_stats(payload)
     if kind == "microchart":

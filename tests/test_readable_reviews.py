@@ -1,0 +1,204 @@
+"""Reading order and comparisons in daily and evening reviews, with synthetic observations."""
+from copy import deepcopy
+
+import pytest
+from markdown import markdown
+
+from tests.test_recovery_display import _daily
+from vitalis.intelligence.evening_briefing import EveningBriefingEngine
+from vitalis.intelligence.public_reports import to_public_report_view
+from vitalis.intelligence.report_rendering import markdown_html_length, provider_text_length, render_report, visible_text
+
+
+def review(*, elevated):
+    raw = _daily()
+    raw["report_context"]["target_day_complete"] = not elevated
+    raw["decision"].update(action="RECOVERY", drivers=["BODY_SIGNAL_WARNING"])
+    raw["events"] = [
+        {"type": "BODY_SIGNAL_WARNING", "end_date": raw["date"],
+         "summary": "连续两晚静息心率偏高、皮温偏高。",
+         "evidence": [{"fact": "resting_hr"}, {"fact": "skin_temperature_delta"}]},
+        {"type": "RHR_ELEVATED", "summary": "重复的静息心率提醒。"},
+        {"type": "RECOVERY_SUPPRESSED", "summary": "多个恢复信号同时偏离个人基线。"},
+    ]
+    features = raw["features"]
+    features["hrv"].update(status="AVAILABLE", preferred_metric="sleep_hrv", rhr_metric="sleep_rhr",
+                           value_ms=49, rhr_bpm=66, rhr_deviation={"direction": "above"})
+    features["sleep"].update(duration_minutes=399, duration_deviation={
+        "direction": "near", "baseline_reference": 405, "percent": -1.5,
+    })
+    course = {
+        "state": "IMPROVING", "summary": "与前一晚相比，皮温偏差更接近平时，部分指标仍偏离。",
+        "evidence": {
+            name: {"unit": unit, "metric": metric, "status": "AVAILABLE", "values": values,
+                   "baseline": ref, "reference_days": 24}
+            for name, metric, unit, values, ref in [
+                ("resting_hr", "sleep_rhr", "bpm", [57, 68, 66], 57),
+                ("hrv", "sleep_hrv", "ms", [50, 48, 49], 50),
+                ("skin_temperature_delta", "skin_temp_delta", "C", [0, .83, .38], 0),
+            ]
+        },
+    }
+    windows = []
+    for start, end in [(9, 12), (12, 14), (14, 18)]:
+        peak = elevated and start == 12
+        metrics = {}
+        for metric, unit, value, reference in [("heart_rate", "bpm", 96, 72), ("stress", "score", 64, 38)]:
+            metrics[metric] = (
+                {"status": "INSUFFICIENT_DATA", "reason": "insufficient_current_samples"}
+                if elevated and start == 14 else
+                {"status": "AVAILABLE", "unit": unit, "value": value if peak else reference,
+                 "reference": reference, "reference_days": 22, "direction": "above" if peak else "near"}
+            )
+        windows.append({"window_label": f"{start:02}:00–{end:02}:00", "metrics": metrics,
+                        "elevated": list(metrics) if peak else []})
+    features["recovery"].update(
+        negative_signals=["SLEEP_SHORT_DURATION"], overnight_change=course,
+        daytime={"summary": "冗长的分时段文字。", "status": "AVAILABLE", "windows": windows, "window_days": 28},
+    )
+    return raw
+
+
+@pytest.mark.parametrize("template", ["html", "markdown"])
+@pytest.mark.parametrize("kind", ["daily", "evening"])
+def test_review_leads_with_change_and_comparable_numbers_before_workouts(template, kind):
+    raw = review(elevated=True)
+    before = deepcopy(raw)
+    payload = raw if kind == "daily" else EveningBriefingEngine().build_payload(raw)
+    text = visible_text(render_report(payload, template).content, template)
+    assert text.index("连续两晚") < text.index("身体状态变化") < text.index("关键记录")
+    assert text.index("皮温偏差更接近平时") < text.index("+0.38 ℃") < text.index("关键记录")
+    assert "前一晚 +0.83 ℃" in text and "平时 57" in text
+    assert text.index("12:00–14:00") < text.index("关键记录")
+    assert "96 次/分" in text and "平时 72" in text and "64 分" in text and "平时 38" in text
+    assert "22 天" in text and "活动" in text
+    assert "14:00–18:00" not in text and "记录不足" not in text
+    for repeated in ("冗长的分时段文字", "多个恢复信号", "重复的静息心率", "静息心率高于个人参照",
+                     "分析仍提示", "正常：在你近期", "快照", "请记录", "今日自评"):
+        assert repeated not in text
+    assert "接近平时" in text and "不足 7 小时" in text
+    assert text.count("6 小时 39 分钟") == 1 and text.count("入睡 23:40") == 1
+    if kind == "evening":
+        assert text.index("不加练") < text.index("未同步或之后的训练尚未计入")
+        assert "今晚重点" in text and "今晚与明天" not in text
+    else:
+        assert text.index("数据质量") > text.index("关键记录")
+    assert raw == before
+
+
+def test_no_alert_keeps_every_comparable_slot_and_explains_the_limit():
+    raw = review(elevated=False)
+    text = render_report(raw).content
+    assert text.index("关键记录") < text.index("09:00–12:00") < text.index("12:00–14:00") < text.index("14:00–18:00")
+    assert "未达到" in text and "心率中位数" in text and "近 28 天" in text
+    assert "冗长的分时段文字" not in text
+    assert "快照" not in text
+
+
+@pytest.mark.parametrize("elevated", [False, True])
+def test_omit_incomplete_slots_without_implying_full_day_coverage(elevated):
+    raw = review(elevated=elevated)
+    windows = raw["features"]["recovery"]["daytime"]["windows"]
+    windows[-1]["metrics"] = {
+        k: {"status": "INSUFFICIENT_DATA", "reason": "insufficient_current_samples"}
+        for k in ("heart_rate", "stress")
+    }
+    windows.append({**windows[-1], "window_label": "18:00–21:00"})
+    for payload in (raw, EveningBriefingEngine().build_payload(raw)):
+        for text in (render_report(payload).content, to_public_report_view(payload).model_dump_json()):
+            assert "12:00–14:00" in text
+            assert all(s not in text for s in ("14:00–18:00", "18:00–21:00", "记录不足，无法比较", "全天正常"))
+            assert windows[-1]["metrics"]["heart_rate"]["reason"] == "insufficient_current_samples"
+
+
+@pytest.mark.parametrize("flag", ["facts_only", "retrospective"])
+def test_late_restrictions_hide_both_comparison_sections(flag):
+    for raw in (review(elevated=True), EveningBriefingEngine().build_payload(review(elevated=True))):
+        raw["delivery_metadata"] = {flag: True}
+        text = render_report(raw).content + to_public_report_view(raw).model_dump_json()
+        for forbidden in ("冗长的分时段文字", "身体状态变化", "+0.83 ℃", "平时 72", "偏差更接近", "不足 7 小时", "今晚只安排"):
+            assert forbidden not in text
+
+
+def test_unusable_streams_do_not_gain_comparisons_or_receive_a_false_all_clear():
+    raw = review(elevated=False)
+    raw["features"]["hrv"]["corroboration_status"] = "conflicting"
+    change = raw["features"]["recovery"]["overnight_change"]
+    change["evidence"]["skin_temperature_delta"]["unit"] = "F"
+    text = render_report(raw).content
+    assert "+0.38 ℃" not in text and "49 毫秒" not in text
+    assert "无异常" not in text
+
+
+def test_only_qualified_elevated_readings_are_named():
+    raw = review(elevated=True)
+    window = raw["features"]["recovery"]["daytime"]["windows"][1]
+    window["metrics"]["heart_rate"]["unit"] = "ms"
+    text = render_report(raw).content
+    assert "12:00–14:00 · 压力偏高" in text
+    assert "96 次/分" not in text and "64 分" in text
+    window["metrics"]["stress"]["reference_days"] = 0
+    text = render_report(raw).content
+    assert "64 分" not in text and "冗长的分时段文字" not in text
+
+
+def test_short_streak_has_one_explanation_and_is_visible_without_feeling():
+    raw = review(elevated=False)
+    raw["decision"]["drivers"].append("SLEEP_SHORT_STREAK")
+    for payload in (raw, EveningBriefingEngine().build(raw)):
+        text = render_report(payload).content
+        assert "连续三晚睡眠不足 7 小时" in text
+        assert text.count("不足 7 小时") == 1
+
+
+def test_skin_change_retains_an_explicit_personal_caveat():
+    raw = review(elevated=False)
+    course = raw["features"]["recovery"]["overnight_change"]
+    course.update(state="WORSENING", farther=["皮温偏差"],
+                  summary="与前一晚相比，皮温偏差偏离加大，今天仍以你反馈的不适为准。")
+    course["evidence"]["skin_temperature_delta"]["values"] = [0, .33, .82]
+    text = render_report(raw).content
+    assert "皮温偏差偏离" not in text
+    assert "仍以你反馈的不适为准" in text
+
+
+def test_isolated_hrv_does_not_hide_a_separate_recovery_alert():
+    raw = review(elevated=False)
+    raw["events"][0].update(type="HRV_UNUSUAL_HIGH", summary="昨夜 HRV 异常升高。", evidence=[{"fact": "hrv"}])
+    assert "多个恢复信号" in render_report(raw).content
+
+
+@pytest.mark.parametrize("elevated", [True, False])
+def test_measure_comparison_rows_after_markdown_conversion(elevated):
+    text = render_report(review(elevated=elevated)).content
+    assert markdown_html_length(text) - provider_text_length(markdown(text)) in (0, 1)
+
+
+def test_additional_days_in_a_persistent_warning_survive_deduplication():
+    raw = review(elevated=False)
+    raw["events"][1].update(start_date="2026-09-01", end_date=raw["date"],
+                            summary="静息心率已连续 5 天高于个人基线。")
+    assert "连续 5 天" in render_report(raw).content
+
+
+def test_budget_never_detaches_a_daytime_warning_from_its_context():
+    payload = EveningBriefingEngine().build_payload(review(elevated=True))
+    for limit in (6500, 9000, 18000):
+        text = visible_text(render_report(payload, "html", max_length=limit).content, "html")
+        assert ("心率和压力偏高" in text) == ("96 次/分" in text) == ("两项读数可能相关" in text)
+
+
+def test_clocks_keep_the_local_date_and_workout_time_is_not_repeated():
+    raw = review(elevated=False)
+    raw["report_context"]["timezone"] = "Asia/Singapore"
+    raw["features"]["sleep"].update(in_bed_at="2026-09-04T15:20:00Z", out_of_bed_at="2026-09-04T23:05:00Z",
+                                    sleep_latency_minutes=20, out_of_bed_delay_minutes=10)
+    workout = raw["features"]["training"]["recent_workouts"][0]
+    workout.update(started_at="2026-09-05T09:00:00Z", elapsed_time_seconds=2700)
+    text = render_report(raw).content
+    assert "2026-09-05 · 数据截至 2026-09-06 06:00" in text
+    assert "上床 09-04 23:20" in text and "离床 09-05 07:05" in text
+    assert "入睡用时 20 分钟；醒后至离床 10 分钟" not in text
+    assert "2026-09-05 17:00" in text and "17:00 · 45 分钟" not in text
+    assert "全程时间 45 分 0 秒" in text
+    assert "今日状态与活动回顾" in render_report(EveningBriefingEngine().build(raw)).content

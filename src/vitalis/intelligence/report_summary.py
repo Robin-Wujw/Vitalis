@@ -24,7 +24,7 @@ def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _recovery_evidence(raw: dict[str, Any]) -> tuple[list[str], list[str]]:
+def _recovery_evidence(raw: dict[str, Any], *, evening: bool = False) -> tuple[list[str], list[str]]:
     """Use qualified saved directions; never give an absolute deviation a sign."""
     features = _mapping(raw.get("features"))
     hrv = _mapping(features.get("hrv"))
@@ -34,6 +34,7 @@ def _recovery_evidence(raw: dict[str, Any]) -> tuple[list[str], list[str]]:
     missing = _mapping(raw.get("data_quality")).get("missing_required_signals") or []
     negatives = recovery.get("negative_signals") or []
     short_streak = "SLEEP_SHORT_STREAK" in (_mapping(raw.get("decision")).get("drivers") or [])
+    covered = body_notice_metrics(raw) if evening else set()
     evidence, gaps = [], []
     hrv_conflict = (
         hrv.get("corroboration_status") in {"conflicting", "insufficient"}
@@ -60,6 +61,14 @@ def _recovery_evidence(raw: dict[str, Any]) -> tuple[list[str], list[str]]:
         unavailable = label != "静息心率" and feature.get("status") not in {None, "AVAILABLE"}
         if metric in missing or (feature and (feature.get(value_key) is None or unavailable)):
             gaps.append(f"{short}记录缺失或不可用，无法判断{short}相对平时的变化")
+            continue
+        if metric in covered:
+            continue
+        if evening and metric == "sleep_duration" and (
+            short_streak or "SLEEP_SHORT_DURATION" in negatives or (covered and direction == "near")
+        ):
+            # A short night can match the user's routine. Explain that once,
+            # alongside the measurements, without a second "normal" verdict.
             continue
         if direction not in words and negative_code in negatives:
             direction = negative_direction
@@ -115,6 +124,18 @@ def current_body_notice(raw: dict[str, Any]) -> str | None:
     drivers = _mapping(raw.get("decision")).get("drivers") or []
     codes = BODY_EVENTS if _SELF_REPORTED.isdisjoint(drivers) else _BODY_LIMITS
     return next((signals[code] for code in codes if code in signals), None)
+
+
+def body_notice_metrics(raw: dict[str, Any]) -> set[str]:
+    """Only drop duplicate directions actually covered by the selected current notice."""
+    notice = current_body_notice(raw)
+    if not notice:
+        return set()
+    for event in raw.get("events") or []:
+        if (isinstance(event, dict) and event.get("type") in BODY_EVENTS and event.get("summary") == notice
+                and str(event.get("end_date")) == str(raw.get("date")) and event.get("lifecycle") != "RESOLVED"):
+            return {item["fact"] for item in event.get("evidence") or [] if isinstance(item, dict) and item.get("fact")}
+    return set()
 
 
 def exercise_replaced(decision: dict[str, Any]) -> bool:
@@ -197,7 +218,7 @@ def reader_briefing_summary(
     features = _mapping(raw.get("features"))
     recovery = _mapping(features.get("recovery"))
     training = _mapping(features.get("training"))
-    evidence, gaps = _recovery_evidence(raw)
+    evidence, gaps = _recovery_evidence(raw, evening=kind == "evening")
     priority = _priority_notice(raw, kind)
     lines = [priority] if priority else []
     state = recovery.get("state") or _mapping(raw.get("states")).get("recovery")
@@ -220,7 +241,7 @@ def reader_briefing_summary(
     ):
         observations.append(f"准备度 {score}/100，{status}")
     if observations:
-        lines.append("；".join(observations) + "。")
+        lines.append(("，" if kind == "evening" else "；").join(observations) + "。")
     events = [event for event in raw.get("events") or [] if isinstance(event, dict)]
     load_event = next((event for event in events if event.get("type") == "TRAINING_LOAD_SPIKE"
                        and event.get("lifecycle") not in {"RESOLVED", "IMPROVING"}), None)

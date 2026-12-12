@@ -16,13 +16,12 @@ def sleep_timing_lines(sleep: dict, *, detailed: bool = False, timezone_name: st
         shown = f"{number(value)}%" if metric == "sleep_efficiency_percent" and value is not None else minutes_text(value)
         if shown is not None:
             parts.append(f"{label} {shown}")
-    lines = ["；".join(parts)] if parts else []
     if detailed:
-        clocks = [f"{label} {timestamp_text(sleep[key], timezone_name)}"
+        clocks = [f"{label} {timestamp_text(sleep[key], timezone_name, short=True)}"
                   for key, label in (("in_bed_at", "上床"), ("out_of_bed_at", "离床")) if sleep.get(key)]
-        if clocks:
-            lines.insert(0, "；".join(clocks))
-    return lines
+        lines = ["　".join(clocks)] if clocks else []
+        return lines + ["　".join(parts[i:i + 2]) for i in range(0, len(parts), 2)]
+    return ["；".join(parts)] if parts else []
 
 
 def recorded_context_sections(context: dict, *, weekly: bool = False) -> list[dict]:

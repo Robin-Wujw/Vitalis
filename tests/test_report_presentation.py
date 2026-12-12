@@ -151,7 +151,7 @@ def test_intraday_daily_headline_does_not_claim_a_complete_calendar_day():
     payload['report_context']['target_day_complete'] = False
     assert daily_profile_presentation(payload)['headline'] == '当日已同步记录'
     payload['report_context']['target_day_complete'] = True
-    assert daily_profile_presentation(payload)['headline'] == '本地日完整事实快照'
+    assert daily_profile_presentation(payload)['headline'] == '全天记录回顾'
 
 
 def test_daily_missing_sleep_uses_local_gap_without_blocking_activity():

@@ -220,7 +220,8 @@ def test_evening_push_uses_top_metrics_and_actual_training_facts():
     assert message.title.startswith("Vitalis 晚报 ·")
     assert "2026-09-05" not in message.title
     assert message.body.startswith("# 晚报 ·")
-    assert "2026-09-05 · 数据截至" in text
+    assert "数据截至 2026-09-05 22:00" in text
+    assert "2026-09-05 · 数据截至 2026-09-05" not in text
     assert "户外跑" in text and "45 分钟" in text and "7.10 公里" in text
     training_section = next(section for section in message.extras["sections"] if section["key"] == "training")
     assert any("节奏跑" in item for item in training_section["facts"])
@@ -304,7 +305,7 @@ def test_html_report_escapes_user_controlled_values():
     assert '<img src="x"' not in message.body
     assert message.template == "html"
     assert message.extras["template"] == "html"
-    assert message.extras["renderer_version"] == "8.0"
+    assert message.extras["renderer_version"] == "9.0"
     assert message.extras["content_sha256"]
 
 
@@ -558,7 +559,7 @@ def test_retrospective_evening_has_no_current_or_future_prescription():
     title = rendered.title
     assert title.startswith("Vitalis 晚报 ·")
     assert "2026-09-05" not in title
-    assert "2026-09-05 · 数据截至" in text
+    assert "数据截至 2026-09-05 22:00" in text
     assert "## 今晚恢复" not in text and "## 明天衔接" not in text
     assert "主要安排" not in text
 

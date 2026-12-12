@@ -10,14 +10,14 @@
         "title": "Vitalis 晨报 · 今天安排：恢复性活动",
         "media_type": "text/markdown",
         "template": "markdown",
-        "renderer_version": "8.0",
+        "renderer_version": "9.0",
         "content_sha256": "76074832cd7f5169b1af94e2b6a46db04e41a9a27c60ec9e31e8c3541f886796"
       },
       "html": {
         "title": "Vitalis 晨报 · 今天安排：恢复性活动",
         "media_type": "text/html",
         "template": "html",
-        "renderer_version": "8.0",
+        "renderer_version": "9.0",
         "content_sha256": "a571228501e9f09b6bd7be592d44b8edfd715e5fbf919fde46a1a5bb8560b5f4"
       }
     },
@@ -26,15 +26,15 @@
         "title": "Vitalis 日报 · 当日已同步记录",
         "media_type": "text/markdown",
         "template": "markdown",
-        "renderer_version": "8.0",
-        "content_sha256": "a8be77b4f0537b729ebc9a8bb58c405170877dadfca5ca927c53a550dda0af60"
+        "renderer_version": "9.0",
+        "content_sha256": "8f189a73245541082cbd98531eb112079b91ad9977f5f7beb143002b5327ac51"
       },
       "html": {
         "title": "Vitalis 日报 · 当日已同步记录",
         "media_type": "text/html",
         "template": "html",
-        "renderer_version": "8.0",
-        "content_sha256": "b4bd82c4f2885e6e9026ce1e2a852879d5762e80a3b90a32b2ba604c0b6e0f1b"
+        "renderer_version": "9.0",
+        "content_sha256": "a95053a211d3d8146996a55881220ba9af92d70dfa1dbaa27c37cd1a0ff0a775"
       }
     },
     "evening": {
@@ -42,15 +42,15 @@
         "title": "Vitalis 晚报 · 二头肌弯举总次数增加",
         "media_type": "text/markdown",
         "template": "markdown",
-        "renderer_version": "8.0",
-        "content_sha256": "e28e9e60e00d9979d0dcfa0474dbae70f3d2a07d0a93e8118b8e3f4e69ce0d9e"
+        "renderer_version": "9.0",
+        "content_sha256": "40b24497b3553671760992eb4e03f9d46194924a5ad52f8a169c7125cd1350df"
       },
       "html": {
         "title": "Vitalis 晚报 · 二头肌弯举总次数增加",
         "media_type": "text/html",
         "template": "html",
-        "renderer_version": "8.0",
-        "content_sha256": "44fcfaf44a784b8e8c3ea77a342aa6194c77580b3fe8d1470364be42695fab6b"
+        "renderer_version": "9.0",
+        "content_sha256": "e6105ff5606f0f80bdb3b72a0c29c6de1d9d265c5333206309e62f68b783b43e"
       }
     },
     "weekly": {
@@ -58,14 +58,14 @@
         "title": "Vitalis 周报 · 本周睡眠与训练结构",
         "media_type": "text/markdown",
         "template": "markdown",
-        "renderer_version": "8.0",
+        "renderer_version": "9.0",
         "content_sha256": "506367301b94df2475c91c65a1a04cd768be9981114b688f8b078323a647c397"
       },
       "html": {
         "title": "Vitalis 周报 · 本周睡眠与训练结构",
         "media_type": "text/html",
         "template": "html",
-        "renderer_version": "8.0",
+        "renderer_version": "9.0",
         "content_sha256": "34b203a7a86b45d186ee0f329766083a1bfc132815dd88921596f937024cc50a"
       }
     },
@@ -74,14 +74,14 @@
         "title": "Vitalis 月报 · 本月睡眠与训练结构",
         "media_type": "text/markdown",
         "template": "markdown",
-        "renderer_version": "8.0",
+        "renderer_version": "9.0",
         "content_sha256": "de292bcb423e0f54bd9eb15577500bd9fb2c0f80b15f6944959de85af56090fa"
       },
       "html": {
         "title": "Vitalis 月报 · 本月睡眠与训练结构",
         "media_type": "text/html",
         "template": "html",
-        "renderer_version": "8.0",
+        "renderer_version": "9.0",
         "content_sha256": "235d3ea485db9905d4f7bd4d82c442faddcff5ec961002defcd07ecc6bcf867b"
       }
     },
@@ -90,14 +90,14 @@
         "title": "Vitalis 周报 · 本周睡眠与训练结构",
         "media_type": "text/markdown",
         "template": "markdown",
-        "renderer_version": "8.0",
+        "renderer_version": "9.0",
         "content_sha256": "c50ee8aa8137e5b0fd4da8c48427406c54113c700bef3a3710c1744dfef67761"
       },
       "html": {
         "title": "Vitalis 周报 · 本周睡眠与训练结构",
         "media_type": "text/html",
         "template": "html",
-        "renderer_version": "8.0",
+        "renderer_version": "9.0",
         "content_sha256": "8daff359f702a0b6d81f186bcaa2a58253bce169fa638185c4eada627adc8065"
       }
     }

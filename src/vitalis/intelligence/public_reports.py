@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .report_formatting import energy_label, metric_label, number, payload_of, timestamp_text, unique
 from .report_presentation import daily_profile_presentation
+from .report_review import REVIEW_SECTIONS
 
 
 PUBLIC_REPORT_SCHEMA_VERSION = "1.0"
@@ -23,6 +24,7 @@ HISTORY_PENDING_NOTICE = "部分运动记录来源还未查全；已记录的训
 LATE_NOTICE = "这份报告比计划晚发出；为免安排过时，以下只列已记录的事实。"
 SYNC_PENDING_NOTICE = "这次同步没有全部完成；以下只列已记录的事实。"
 FACTS_ONLY_NOTICE = "以下只列已记录的事实。"
+EVENING_CUTOFF_NOTICE = "晚报仅汇总截至所示时间已同步的训练和活动，未同步或之后的训练尚未计入。"
 
 
 def facts_only_notice(metadata: dict[str, Any] | None, *, morning: bool) -> str:
@@ -695,12 +697,14 @@ def report_presentation(value: Any, kind: PublicKind) -> dict[str, Any]:
     # Delivery can become restricted after a full briefing was saved.
     controls = (raw, raw.get("delivery_metadata") or {},
                 (raw.get("report_context") or {}).get("delivery_metadata") or {})
+    if kind in {"daily", "evening"} and any(item.get("retrospective") for item in controls):
+        presentation = {**presentation, "alerts": [], "suggestions": []}
     if kind not in {"daily", "evening"} or any(
         item.get("facts_only") or item.get("retrospective") for item in controls
     ):
         return {**presentation, "sections": [
             section for section in presentation.get("sections") or []
-            if section.get("key") != "display_body_change"
+            if section.get("key") not in REVIEW_SECTIONS
         ]}
     return presentation
 
@@ -799,8 +803,12 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
     body_changes = []
     for section in presentation.get("sections") or []:
         key = section.get("key")
-        if key == "display_body_change" and section.get("display"):
+        if key in REVIEW_SECTIONS and section.get("display"):
+            if key != "display_body_change":
+                body_changes.append(section["title"])
             body_changes.extend(section.get("interpretation") or [])
+            body_changes.extend(section.get("facts") or [])
+            body_changes.extend(section.get("limitations") or [])
             continue
         theme = section_themes.get(key)
         if not theme:
@@ -942,7 +950,7 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
     audit = {key: deepcopy(item) for key, item in (raw.get("metadata") or {}).items() if key in {"profile_revision_used", "input_revision_used", "correction_chain", "supersedes"}}
     summary = []
     if inferred == "evening":
-        summary.append("晚报仅汇总截至所示时间已同步的训练和活动；未同步或之后的训练尚未计入。")
+        summary.append(EVENING_CUTOFF_NOTICE)
     if facts_only:
         summary.insert(0, facts_only_notice(metadata, morning=inferred == "morning"))
     notice = version_notice(state.get("state"), as_of, context.get("timezone"))

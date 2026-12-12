@@ -465,6 +465,16 @@ def body_signal_inputs(raw: RawDailyProfile, *, nights: int = 2) -> dict[str, di
             robust_z=round(fmean(zs), 2) if len(zs) == nights else None,
             values=[round(daily[d], 3) for d in observations], baseline=round(center, 3),
         )
+        if nights == 3:
+            item["nightly_z"] = [v.robust_z for v in deviations]
+            item["observations"] = [
+                {"day": point.day.isoformat(), "observed_at": point.observed_at.isoformat(),
+                 "fetched_at": point.fetched_at.isoformat() if point.fetched_at else None,
+                 "source_field": point.source_field, "qualification": point.qualification}
+                for point in raw.series[metric] if point.day in observations
+                and all(getattr(point, key) == provenance[key] for key in ("source", "source_scope", "device_id", "unit"))
+                and (point.value > 0 or metric in _SIGNED_METRICS)
+            ]
     return output
 
 

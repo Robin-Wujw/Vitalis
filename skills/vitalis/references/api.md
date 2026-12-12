@@ -3256,7 +3256,7 @@ Research Review
 | --- | --- | --- | --- | --- |
 | Authorization | header | no | {"default": "", "title": "Authorization", "type": "string"} |  |
 | X-User-Id | header | no | {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "X-User-Id"} |  |
-| kind | path | yes | {"enum": ["readiness", "body_signal"], "title": "Kind", "type": "string"} |  |
+| kind | path | yes | {"enum": ["readiness", "body_signal", "feeling_calibration"], "title": "Kind", "type": "string"} |  |
 | from | query | yes | {"format": "date", "title": "From", "type": "string"} |  |
 | to | query | yes | {"format": "date", "title": "To", "type": "string"} |  |
 
@@ -9267,8 +9267,8 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "type": "string"
     },
     "intelligence_version": {
-      "const": "24.0",
-      "default": "24.0",
+      "const": "25.0",
+      "default": "25.0",
       "title": "Intelligence Version",
       "type": "string"
     },
@@ -12453,7 +12453,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "$ref": "#/components/schemas/MonthlyInferences"
     },
     "intelligence_version": {
-      "default": "24.0",
+      "default": "25.0",
       "title": "Intelligence Version",
       "type": "string"
     },
@@ -15237,7 +15237,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "type": "string"
     },
     "intelligence_version": {
-      "default": "24.0",
+      "default": "25.0",
       "title": "Intelligence Version",
       "type": "string"
     },
@@ -15577,7 +15577,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "type": "string"
     },
     "intelligence_version": {
-      "default": "24.0",
+      "default": "25.0",
       "title": "Intelligence Version",
       "type": "string"
     },
@@ -17580,6 +17580,11 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "title": "Body Signal Inputs",
       "type": "object"
     },
+    "daytime": {
+      "additionalProperties": true,
+      "title": "Daytime",
+      "type": "object"
+    },
     "limitation_labels": {
       "items": {
         "type": "string"
@@ -17607,6 +17612,11 @@ Each reachable component is rendered once; `$ref` values name the headings below
       },
       "title": "Negative Signals",
       "type": "array"
+    },
+    "overnight_change": {
+      "additionalProperties": true,
+      "title": "Overnight Change",
+      "type": "object"
     },
     "positive_signal_labels": {
       "items": {
@@ -24916,7 +24926,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "type": "string"
     },
     "intelligence_version": {
-      "default": "24.0",
+      "default": "25.0",
       "title": "Intelligence Version",
       "type": "string"
     },
@@ -26386,7 +26396,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "$ref": "#/components/schemas/WeeklyInferences"
     },
     "intelligence_version": {
-      "default": "24.0",
+      "default": "25.0",
       "title": "Intelligence Version",
       "type": "string"
     },

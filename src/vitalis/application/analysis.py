@@ -41,6 +41,7 @@ from vitalis.intelligence.contracts import (
     DECISION_POLICY_VERSION,
     EVIDENCE_VERSION,
 )
+from vitalis.intelligence.daytime import daytime_summary
 from vitalis.intelligence.decision import DecisionEngine
 from vitalis.intelligence.events import HealthEventEngine
 from vitalis.intelligence.lifecycle import EventLifecycleEngine
@@ -50,6 +51,7 @@ from vitalis.intelligence.personal import PersonalModelEngine
 from vitalis.intelligence.facts import facts_for_day
 from vitalis.intelligence.profile import RawDailyProfile
 from vitalis.intelligence.readiness import apply_readiness, body_signal_warning, readiness_score
+from vitalis.intelligence.recovery_course import overnight_change
 from vitalis.intelligence.training_response import TrainingResponseEngine
 from vitalis.intelligence.weekly import WeeklyProfileEngine
 from vitalis.intelligence.report_periods import resolve_month_period, resolve_week_period
@@ -424,6 +426,14 @@ def build_daily_profile(
             for i in range(3)
         ),
     )
+    unusual_hrv = bool(recovery.readiness_component_provenance.get("hrv", {}).get("outlier"))
+    discomfort = bool({"SELF_REPORTED_ILLNESS", "SELF_REPORTED_FATIGUE"}.intersection(decision.drivers))
+    recovery = recovery.model_copy(update={
+        "daytime": daytime_summary(raw, show_context=unusual_hrv or discomfort or body_warning is not None),
+        "overnight_change": overnight_change(
+            raw, body, unusual_hrv=unusual_hrv, discomfort=discomfort,
+        ),
+    })
     from vitalis.intelligence.trend import TrendEngine
 
     trends = TrendEngine().calculate(raw)

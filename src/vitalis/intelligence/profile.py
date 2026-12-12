@@ -129,6 +129,7 @@ class RawDailyProfile:
     facts: dict[str, list[MeasurementFact]] = field(default_factory=dict)
     energy_observations: list[EnergyObservation] = field(default_factory=list)
     sample_window_summaries: dict[str, SampleWindowSummary] = field(default_factory=dict)
+    daytime_windows: list[SeriesPoint] = field(default_factory=list)
     data_quality: DataQuality | None = None
     open_health_observations: list[OpenHealthObservation] = field(default_factory=list)
     open_health_load_workouts: list = field(default_factory=list)
@@ -202,6 +203,8 @@ class ProfileLoader:
         self._add_sample_metrics(raw, start)
         self._add_heart_rate_samples(raw, start)
         self._add_sample_window_summaries(raw)
+        if not self.shadow_inputs:
+            self._add_daytime_windows(raw, start)
         self._add_chart_inputs(raw, start)
         if self.shadow_inputs:
             try:
@@ -791,6 +794,25 @@ class ProfileLoader:
                 item.provenance.source_scope, item.provenance.device_id or "",
             ),
         )
+
+    def _add_daytime_windows(self, raw: RawDailyProfile, start: date) -> None:
+        from .daytime import DAYTIME_WINDOWS, REFERENCE_DAYS, completed_windows, summarize_daytime_samples
+
+        windows = completed_windows(raw)
+        if not windows:
+            return
+        zone = local_timezone(raw.timezone_name)
+        for metric in ("heart_rate", "stress"):
+            for offset in range(min(REFERENCE_DAYS, (raw.day - start).days) + 1):
+                day = raw.day - timedelta(days=offset)
+                rows = self.repo.daytime_sample_rows(
+                    raw.user_id, metric, datetime.combine(day, time(DAYTIME_WINDOWS[0][0]), zone),
+                    datetime.combine(day, time(windows[-1][1]), zone), raw.as_of,
+                )
+                summaries = summarize_daytime_samples(rows, raw.timezone_name)
+                if not offset and not summaries:
+                    break  # No current comparator for this metric, skip all history.
+                raw.daytime_windows.extend(summaries)
 
     def _add_sample_window_summaries(self, raw: RawDailyProfile) -> None:
         """Load target-day sample windows without treating them as all-day coverage."""

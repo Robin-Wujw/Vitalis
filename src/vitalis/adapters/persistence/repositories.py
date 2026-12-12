@@ -1315,6 +1315,36 @@ class HealthRepository:
             statement.execution_options(yield_per=10_000)
         ).scalars()
 
+    def daytime_sample_rows(
+        self, user_id: str, metric: str, start: datetime, end: datetime, as_of: datetime,
+    ) -> list:
+        """Read a single local daytime span, never dense per-device heart rate."""
+        start, end = _naive_utc(start), _naive_utc(end)
+        if not timedelta(0) < end - start <= timedelta(hours=13):
+            raise ValueError("daytime observations require one local daytime span")
+        sample = orm.MetricSample
+        if metric == "heart_rate":
+            # Band account readings are on the minute. Probe the existing
+            # (user_id, metric, timestamp) index instead of walking 60 times
+            # as many records per device in the second-level archives.
+            minutes = [start + timedelta(minutes=i) for i in range((end - start) // timedelta(minutes=1))]
+            interval = sample.timestamp.in_(minutes)
+        elif metric == "stress":
+            # Sparse stress observations can fall between minute boundaries.
+            interval = and_(sample.timestamp >= start, sample.timestamp < end)
+        else:
+            raise ValueError("unsupported daytime metric")
+        rows = self.db.execute(select(
+            sample.metric, sample.timestamp, sample.value, sample.unit, sample.source,
+            sample.source_scope, sample.device_id, sample.source_field, sample.qualification, sample.fetched_at,
+        ).where(
+            sample.user_id == user_id, sample.metric == metric, interval,
+            sample.source == "zepp", sample.source_scope.in_(("user_fused", "user_summary")),
+            sample.fetched_at <= _naive_utc(as_of),
+        ).limit(3001)).all()
+        # Never compare a truncated day or let duplicate streams grow unbounded.
+        return rows if len(rows) <= 3000 else []
+
     def heart_rate_minute_medians(
         self, user_id: str, start: datetime, end: datetime
     ) -> list[tuple[datetime, float, str, str, str | None, str]]:

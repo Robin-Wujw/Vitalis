@@ -54,6 +54,29 @@ def test_research_read_keeps_shadow_labels_and_never_runs_analysis(client, monke
     assert "research-other" not in str(body)
 
 
+def test_research_reads_latest_saved_feeling_calibration_only(client, monkeypatch):
+    from vitalis.application.shadow_batch import ShadowBatch
+
+    monkeypatch.setattr(ShadowBatch, "calculate", lambda *a: pytest.fail("GET must not compute"))
+    with session_scope() as db:
+        repo = HealthRepository(db)
+        for owner in ("research-owner", "research-other"):
+            repo.upsert_user(owner)
+            db.flush()
+            for day in (1, 2, 3):
+                repo.save_shadow_result(owner, date(2026, 10, day), "feeling_calibration", "test",
+                                        {"eligible_days": day if owner == "research-owner" else 100})
+    response = client.get(
+        "/api/intelligence/research/feeling_calibration?from=2026-10-01&to=2026-10-02",
+        headers={"X-User-Id": "research-owner"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["qualification"] == "shadow_only_unvalidated"
+    assert body["summary"]["latest"] == {"eligible_days": 2}
+    assert body["summary"]["date"] == "2026-10-02"
+
+
 def test_api_can_enqueue_research_without_computing_in_request(client):
     from vitalis.adapters.persistence.models import AnalysisJob
 

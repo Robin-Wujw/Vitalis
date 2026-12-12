@@ -37,7 +37,7 @@ router = APIRouter(prefix="/intelligence", tags=["intelligence"])
 
 @router.get("/research/{kind}", operation_id="get_research_review")
 def research_review(
-    kind: Literal["readiness", "body_signal"],
+    kind: Literal["readiness", "body_signal", "feeling_calibration"],
     from_date: date = Query(..., alias="from"),
     to_date: date = Query(..., alias="to"),
     user_id: str = Depends(require_user_id),

@@ -690,7 +690,19 @@ def _presentation(raw: dict[str, Any], kind: PublicKind) -> dict[str, Any]:
 
 def report_presentation(value: Any, kind: PublicKind) -> dict[str, Any]:
     """The curated reading content a report engine built for one saved report."""
-    return _presentation(payload_of(value), kind)
+    raw = payload_of(value)
+    presentation = _presentation(raw, kind)
+    # Delivery can become restricted after a full briefing was saved.
+    controls = (raw, raw.get("delivery_metadata") or {},
+                (raw.get("report_context") or {}).get("delivery_metadata") or {})
+    if kind not in {"daily", "evening"} or any(
+        item.get("facts_only") or item.get("retrospective") for item in controls
+    ):
+        return {**presentation, "sections": [
+            section for section in presentation.get("sections") or []
+            if section.get("key") != "display_body_change"
+        ]}
+    return presentation
 
 
 def _public_context(context: dict[str, Any], *, facts_only: bool) -> dict[str, Any]:
@@ -736,7 +748,7 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
     start = _date(raw.get("period_start") or day)
     end = _date(raw.get("period_end") or day)
     days = (end - start).days + 1
-    presentation = _presentation(raw, inferred)
+    presentation = report_presentation(raw, inferred)
     context = {**deepcopy(raw.get("report_context") or {}), **deepcopy(presentation.get("report_context") or {})}
     metadata = {**(context.get("delivery_metadata") or {}), **(raw.get("delivery_metadata") or {})}
     if metadata:
@@ -784,8 +796,12 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
         full_section_keys = {"yesterday_activity", "observed_training", "today_activity"}
     else:
         full_section_keys = set()
+    body_changes = []
     for section in presentation.get("sections") or []:
         key = section.get("key")
+        if key == "display_body_change" and section.get("display"):
+            body_changes.extend(section.get("interpretation") or [])
+            continue
         theme = section_themes.get(key)
         if not theme:
             continue
@@ -903,6 +919,8 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
         if theme == "patterns" and not facts_only:
             comparisons.extend(association_comparisons)
         interpretation = findings + ([f"决策依据：{item}" for item in drivers[:3]] if inferred == "morning" else []) if theme == "patterns" else []
+        if theme == "patterns" and body_changes:
+            interpretation = body_changes + interpretation
         if theme == "patterns" and observation_focus:
             interpretation.append(f"观察重点：{observation_focus}")
         title = "昨夜恢复背景" if inferred == "evening" and theme == "recovery" else "昨天的活动与今天截至分析时的记录" if inferred == "morning" and theme == "activity" else _THEMES[theme]

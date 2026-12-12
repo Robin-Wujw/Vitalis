@@ -1211,6 +1211,14 @@ def daily_display_sections(payload: Any, *, facts_only: bool = False) -> list[di
     raw = payload_of(payload)
     features = raw.get("features") or {}
     sections: list[dict[str, Any]] = []
+    metadata = _context(raw).get("delivery_metadata") or raw.get("delivery_metadata") or {}
+    if not (facts_only or raw.get("facts_only") or metadata.get("facts_only") or metadata.get("retrospective")):
+        recovery = features.get("recovery") or {}
+        changes = [text for key in ("overnight_change", "daytime")
+                   if (text := (recovery.get(key) or {}).get("summary"))]
+        if changes:
+            sections.append({"key": "display_body_change", "title": "身体状态变化", "facts": [],
+                             "interpretation": changes, "limitations": [], "display": True})
     # Key metrics already carry sleep, steps, and their comparisons.
     hrv = features.get("hrv") or {}
     recovery_facts = []

@@ -230,6 +230,7 @@ def test_shadow_comparison_uses_independent_vote_and_keeps_first_night_separate(
     batch = shadow_batch.ShadowBatch(lambda: nullcontext(SimpleNamespace(repository=repo)),
                                     timezone_name="UTC", now_factory=lambda: NOW)
     result = batch.calculate(raw.user_id, DAY)
+    assert result["feeling_calibration"][1]["state"] == "INSUFFICIENT_DATA"
     assert result["readiness"][1]["comparison"]["vote_state"] == "SUPPRESSED"
     report = shadow_batch.shadow_report("body_signal", [(DAY, result["body_signal"][1])])
     assert report["watch_days"][0]["date"] == DAY.isoformat()

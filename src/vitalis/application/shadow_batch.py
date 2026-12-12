@@ -16,6 +16,7 @@ from typing import Callable
 from vitalis.application.feedback_links import plan_completed
 from vitalis.application.ports import IntelligenceUowFactory
 from vitalis.intelligence.contracts import OpenHealthBundle
+from vitalis.intelligence.feeling_calibration import feeling_calibration
 from vitalis.intelligence.open_health import OpenHealthEngine
 from vitalis.intelligence.profile import ProfileLoader, RawDailyProfile
 from vitalis.intelligence.response_model import evaluate, rows_from_series
@@ -86,10 +87,8 @@ class ShadowBatch:
                 repo, detail_days=SHADOW_DETAIL_DAYS, shadow_inputs=True,
             ).load(user_id, day, as_of=as_of, timezone_name=self._timezone)
             daily_row = repo.latest_analysis_snapshot(user_id, "daily", day)
-            feedback = [
-                item.model_dump(mode="json")
-                for item in repo.subjective_feedback(user_id, day - timedelta(days=179), day)
-            ]
+            responses = list(repo.subjective_feedback(user_id, day - timedelta(days=179), day))
+            feedback = [item.model_dump(mode="json") for item in responses]
             daily_payloads = [
                 row.payload for row in (
                     repo.latest_analysis_snapshot(user_id, "daily", day - timedelta(days=offset))
@@ -125,6 +124,8 @@ class ShadowBatch:
         body = body_signal_warning(view)
         body.pop("event", None)
         results["body_signal"] = (body["version"], body)
+        calibration = feeling_calibration(view, responses)
+        results["feeling_calibration"] = (calibration["version"], calibration)
         results["response_model"] = (RESPONSE_MODEL_VERSION, self._response_model(raw, feedback))
         results["tracking"] = (TRACKING_VERSION, tracking_metrics(
             results["response_model"][1], daily_payloads, warnings, feedback,
@@ -221,6 +222,9 @@ def _spearman(pairs: list[tuple[float, float]]) -> float | None:
 
 def shadow_report(kind: str, rows: list[tuple[date, dict]]) -> dict:
     """Summarize a shadow period for the user's promotion decision."""
+    if kind == "feeling_calibration":
+        day, latest = max(rows, key=lambda row: row[0], default=(None, None))
+        return {"kind": kind, "date": day.isoformat() if day else None, "latest": latest}
     if kind == "readiness":
         days = []
         for day, payload in rows:

@@ -20188,7 +20188,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
     },
     "finished": {
       "default": false,
-      "description": "A successful sleep read after 60 minutes still shows the wake time and contains device data reaching at least 60 minutes beyond it",
+      "description": "Rechecked after 60 minutes with either a full device hour or corroborated stable sleep",
       "title": "Finished",
       "type": "boolean"
     },
@@ -20367,6 +20367,16 @@ Each reachable component is rendered once; `$ref` values name the headings below
         }
       ],
       "title": "Vendor Sleep Score"
+    },
+    "wake_corroboration": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WakeCorroboration"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "wake_count": {
       "anyOf": [
@@ -25842,6 +25852,101 @@ Each reachable component is rendered once; `$ref` values name the headings below
     "expected_revision"
   ],
   "title": "UserProfilePatch",
+  "type": "object"
+}
+```
+
+### #/components/schemas/WakeCorroboration
+
+```json
+{
+  "description": "Evidence for confirming an unchanged main sleep with an account revision.",
+  "properties": {
+    "checked_at": {
+      "format": "date-time",
+      "title": "Checked At",
+      "type": "string"
+    },
+    "duration_minutes": {
+      "title": "Duration Minutes",
+      "type": "number"
+    },
+    "fetched_at": {
+      "format": "date-time",
+      "title": "Fetched At",
+      "type": "string"
+    },
+    "median_duration_minutes": {
+      "title": "Median Duration Minutes",
+      "type": "number"
+    },
+    "out_of_bed_at": {
+      "format": "date-time",
+      "title": "Out Of Bed At",
+      "type": "string"
+    },
+    "reference_coverage": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Reference Coverage",
+      "type": "number"
+    },
+    "reference_nights": {
+      "title": "Reference Nights",
+      "type": "integer"
+    },
+    "reference_window_days": {
+      "title": "Reference Window Days",
+      "type": "integer"
+    },
+    "revision_at": {
+      "format": "date-time",
+      "title": "Revision At",
+      "type": "string"
+    },
+    "revision_scope": {
+      "const": "user_summary",
+      "default": "user_summary",
+      "title": "Revision Scope",
+      "type": "string"
+    },
+    "sleep_scope": {
+      "const": "user_fused",
+      "default": "user_fused",
+      "title": "Sleep Scope",
+      "type": "string"
+    },
+    "source": {
+      "const": "zepp",
+      "default": "zepp",
+      "title": "Source",
+      "type": "string"
+    },
+    "stable_since": {
+      "format": "date-time",
+      "title": "Stable Since",
+      "type": "string"
+    },
+    "wake_at": {
+      "format": "date-time",
+      "title": "Wake At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "wake_at",
+    "out_of_bed_at",
+    "duration_minutes",
+    "stable_since",
+    "checked_at",
+    "revision_at",
+    "fetched_at",
+    "reference_window_days",
+    "reference_nights",
+    "reference_coverage",
+    "median_duration_minutes"
+  ],
+  "title": "WakeCorroboration",
   "type": "object"
 }
 ```

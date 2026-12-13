@@ -41,6 +41,7 @@ class Settings:
     host: str
     port: int
     public_url: str
+    report_feedback_links: bool
     pairing_allowed_origins: tuple[str, ...]
     pairing_rate_limit_attempts: int
     pairing_rate_limit_window_seconds: int
@@ -57,7 +58,7 @@ class Settings:
     monthly_report_minute: int
 
     def morning_wake_window(self) -> tuple[time, time]:
-        """Local earliest/latest morning report times, shared by worker and delivery."""
+        """Local morning start and end of fast polling, shared by worker and alerts."""
         return self.morning_wake_start, self.morning_wake_end
 
 
@@ -183,6 +184,7 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
         host=environ.get("HOST", "127.0.0.1"),
         port=local_port,
         public_url=public_url,
+        report_feedback_links=boolean("VITALIS_REPORT_FEEDBACK_LINKS", False),
         pairing_allowed_origins=pairing_origins,
         pairing_rate_limit_attempts=integer("ZEPP_PAIRING_RATE_LIMIT_ATTEMPTS", 12, 1, 1000),
         pairing_rate_limit_window_seconds=integer("ZEPP_PAIRING_RATE_LIMIT_WINDOW_SECONDS", 60, 1, 86400),

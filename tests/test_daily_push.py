@@ -19,6 +19,7 @@ from vitalis.intelligence import contracts
 @pytest.fixture(autouse=True)
 def offline_daily_push(monkeypatch):
     monkeypatch.setattr(daily_push, "local_today", lambda: date(2026, 8, 29))
+    monkeypatch.setattr(daily_push, "_delivery_now", lambda: datetime(2026, 8, 29, 12, tzinfo=timezone.utc))
     monkeypatch.setattr(
         daily_push, "local_day_utc_bounds",
         lambda day: (datetime(2026, 8, 29, tzinfo=timezone.utc),
@@ -53,7 +54,13 @@ def _daily(*, wake_time="08:15:00", sleep_status="AVAILABLE"):
                 "prior_7d_verified": True,
             },
         },
-        "features": {"sleep": {"status": sleep_status, "wake_time": wake_time, "finished": wake_time is not None}},
+        "features": {
+            "sleep": {"status": sleep_status, "wake_time": wake_time, "finished": wake_time is not None,
+                      "duration_minutes": 415},
+            "hrv": {"status": "AVAILABLE", "preferred_metric": "sleep_hrv", "value_ms": 47,
+                    "rhr_metric": "sleep_rhr", "rhr_bpm": 56},
+            "overnight_vitals": {"status": "AVAILABLE", "skin_temperature_delta_c": 0.1},
+        },
     }
 
 
@@ -202,7 +209,8 @@ def test_morning_test_delivery_returns_accepted_without_filesystem_state(monkeyp
 
 
 @pytest.mark.parametrize("period, hour", [("morning", 9), ("evening", 23)])
-def test_scheduled_delivery_issues_feedback_link_and_sends_the_final_body(monkeypatch, period, hour):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_scheduled_delivery_includes_feedback_only_when_enabled(monkeypatch, period, hour, enabled):
     from hashlib import sha256
     import re
 
@@ -216,6 +224,11 @@ def test_scheduled_delivery_issues_feedback_link_and_sends_the_final_body(monkey
     with session_scope() as db:
         HealthRepository(db).upsert_user(user_id)
     monkeypatch.setattr(daily_push.settings, "public_url", "https://example.invalid")
+    if enabled:
+        monkeypatch.setattr(daily_push.settings, "report_feedback_links", True)
+    else:
+        monkeypatch.setattr("vitalis.bootstrap.get_feedback_link_service",
+                            lambda: pytest.fail("a public login URL must not issue feedback tokens"))
     monkeypatch.setattr(daily_push, "PushService", PushService)
     monkeypatch.setattr(httpx, "Client", _accepting_pushplus_client(requests))
     profile = _daily()
@@ -234,9 +247,12 @@ def test_scheduled_delivery_issues_feedback_link_and_sends_the_final_body(monkey
     assert len(requests) == 1
     content = requests[0][1]["json"]["content"]
     feedback = re.search(r'href="https://example.invalid/api/feedback/([^"/]+)"', content)
-    assert feedback is not None
-    link = get_feedback_link_service().view(feedback.group(1))
-    assert link.period == period and link.target_date == date(2026, 8, 29)
+    if enabled:
+        assert feedback is not None
+        link = get_feedback_link_service().view(feedback.group(1))
+        assert link.period == period and link.target_date == date(2026, 8, 29)
+    else:
+        assert "/api/feedback/" not in content
     assert result["_render"]["content_sha256"] == sha256(content.encode("utf-8")).hexdigest()
 
 
@@ -363,20 +379,13 @@ def test_hard_sync_failure_never_analyzes_or_sends(workflow, tmp_path, sync):
     {"status": "transient_error", "retryable": True, "detail": "sync retry pending"},
     {"status": "timeout", "retryable": True, "detail": "attempt still running"},
 ])
-def test_retryable_sync_uses_complete_stored_profile(monkeypatch, workflow, tmp_path, sync):
+def test_morning_waits_even_if_a_degraded_sync_has_saved_data(monkeypatch, workflow, tmp_path, sync):
     workflow["sync_result"] = sync
     sent = _capture_push(monkeypatch)
     result = _run(tmp_path)
-
-    assert result["status"] == "accepted"
+    assert result["status"] == "deferred"
     assert result["sync_degraded"] is True
-    assert result["sync_status"] == sync["status"]
-    assert sent[0][1]["delivery_metadata"] == {
-        "sync_degraded": True, "sync_status": sync["status"],
-        "sync_detail": sync.get("detail") or sync.get("message"),
-    }
-    assert _delivery(workflow).status == "accepted"
-    assert not list(tmp_path.glob("*.sent"))
+    assert not sent
 
 
 @pytest.mark.parametrize("profile", [
@@ -657,31 +666,15 @@ def test_evening_unknown_history_without_same_day_facts_defers(tmp_path):
     assert result["reason"] == "stored_data_incomplete"
 
 
-def test_morning_unverified_history_sends_facts_only_once(monkeypatch, workflow, tmp_path):
+def test_morning_waits_for_verified_training_history(monkeypatch, workflow, tmp_path):
     profile = _daily()
-    profile["report_context"]["training_history"].update(
-        status="PARTIAL", prior_7d_verified=False,
-    )
-    workflow["profiles"] = [profile]
+    profile["report_context"]["training_history"].update(status="PARTIAL", prior_7d_verified=False)
+    workflow["profiles"] = [profile, _daily()]
     sent = _capture_push(monkeypatch)
-    first = _run(tmp_path)
-    second = _run(tmp_path)
-
-    assert first["status"] == "accepted"
-    assert first["mode"] == "facts_only"
-    assert first["facts_only"] is True
-    assert first["coverage_reason"] == "prior_7d_unverified"
-    assert second == {
-        "status": "accepted", "period": "morning", "date": "2026-08-29",
-        "provider_id": "synthetic-code",
-    }
-    assert workflow["sync"] == [("explicit-user", 2)]
-    assert sent[0][1]["delivery_metadata"] == {
-        "facts_only": True, "coverage_reason": "prior_7d_unverified",
-    }
-    assert "delivery_metadata" not in profile
-    assert _delivery(workflow).status == "accepted"
-    assert not list(tmp_path.glob("*.sent"))
+    assert _run(tmp_path)["reason"] == "stored_data_incomplete"
+    assert sent == []
+    assert _run(tmp_path)["status"] == "accepted"
+    assert len(sent) == 1
 
 
 @pytest.mark.parametrize(("target", "expected_days"), [

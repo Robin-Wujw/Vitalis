@@ -7,7 +7,6 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from vitalis.application import delivery_policy
-from vitalis.intelligence.public_reports import SLEEP_UNCONFIRMED_NOTICE, facts_only_notice
 
 
 DAY = date(2026, 10, 9)
@@ -80,38 +79,69 @@ def test_scheduled_evening_cannot_send_without_any_observed_facts():
     assert result["reason"] == "stored_data_incomplete"
 
 
-def test_scheduled_morning_waits_for_sleep_until_the_wake_window_ends():
+def complete_morning():
     payload = profile(period="morning")
-    payload["report_context"]["as_of"] = "2026-10-09T10:00:00Z"
-    waiting = prepare(payload, period="morning", now=datetime(2026, 10, 9, 12, 55, tzinfo=UTC))
-    assert waiting["status"] == "deferred"
-    assert waiting["reason"] == "sleep_incomplete"
-    result = prepare(payload, period="morning", now=datetime(2026, 10, 9, 13, 5, tzinfo=UTC))
-    assert result["status"] == "ready"
-    assert result["facts_only"] is True
-    assert result["facts_only_reason"] == "sleep_incomplete"
-    assert result["payload"]["delivery_metadata"]["late"] is False
-    assert "sleep_complete" in result["payload"]["delivery_metadata"]["missing_signals"]
-    assert "decision" not in result["payload"]
-    assert prepare(payload, period="morning", now=datetime(2026, 10, 9, 14, 30, tzinfo=UTC))["reason"] == "stale_plan_expired"
+    payload["report_context"]["training_history"].update(prior_7d_verified=True)
+    payload["features"].update(
+        sleep={"status": "AVAILABLE", "wake_time": "06:20:00", "duration_minutes": 420, "finished": True},
+        hrv={"status": "AVAILABLE", "preferred_metric": "sleep_hrv", "value_ms": 45,
+             "rhr_metric": "sleep_rhr", "rhr_bpm": 53},
+        overnight_vitals={"status": "AVAILABLE", "skin_temperature_delta_c": 0.0},
+    )
+    return payload
 
 
-def test_a_sleep_cut_short_by_an_upload_waits_then_goes_out_as_facts_only():
-    payload = profile(period="morning")
-    payload["features"]["sleep"] = {
-        "status": "AVAILABLE", "duration_minutes": 275, "wake_time": "07:04:00",
-        "usual_duration_minutes": 439.5, "recorded_after_wake_minutes": 4, "finished": False,
-    }
-    payload["report_context"]["training_history"] = {"status": "COMPLETE", "prior_7d_verified": True}
-    assert delivery_policy.sleep_is_complete(payload) is False
-    waiting = prepare(payload, period="morning", now=datetime(2026, 10, 9, 7, 35, tzinfo=UTC))
-    assert (waiting["status"], waiting["reason"]) == ("deferred", "sleep_incomplete")
-    result = prepare(payload, period="morning", now=datetime(2026, 10, 9, 13, 5, tzinfo=UTC))
-    assert result["status"] == "ready"
-    assert (result["facts_only"], result["facts_only_reason"]) == (True, "sleep_unconfirmed")
-    assert "decision" not in result["payload"]
-    assert result["payload"]["features"]["sleep"]["duration_minutes"] == 275
-    assert facts_only_notice(result["payload"]["delivery_metadata"], morning=True) == SLEEP_UNCONFIRMED_NOTICE
+@pytest.mark.parametrize(("group", "key", "value", "missing"), [
+    ("sleep", "finished", False, "sleep_complete"),
+    ("hrv", "preferred_metric", "daily_hrv", "sleep_hrv"),
+    ("hrv", "value_ms", None, "sleep_hrv"),
+    ("hrv", "value_ms", 0, "sleep_hrv"),
+    ("hrv", "status", "INSUFFICIENT_DATA", "sleep_hrv"),
+    ("hrv", "rhr_metric", "nocturnal_heart_rate", "sleep_rhr"),
+    ("hrv", "rhr_bpm", None, "sleep_rhr"),
+    ("hrv", "rhr_bpm", True, "sleep_rhr"),
+    ("overnight_vitals", "skin_temperature_delta_c", None, "skin_temperature_delta_c"),
+    ("overnight_vitals", "skin_temperature_delta_c", float("nan"), "skin_temperature_delta_c"),
+])
+def test_morning_waits_for_each_overnight_signal(group, key, value, missing):
+    payload = complete_morning()
+    payload["features"][group][key] = value
+    result = prepare(payload, period="morning", now=datetime(2026, 10, 9, 12, 29, tzinfo=UTC))
+    assert result["status"] == "deferred"
+    assert result["reason"] == ("sleep_incomplete" if group == "sleep" else "stored_data_incomplete")
+    assert missing in result["delivery_metadata"]["missing_signals"]
+    assert not delivery_policy.stored_profile_is_usable(payload, DAY, "morning")
+    assert "payload" not in result
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize("complete", [False, True])
+def test_morning_keeps_waiting_past_noon_but_never_replays_yesterday(scheduled, complete):
+    payload = complete_morning() if complete else profile()
+    def decide(when):
+        return delivery_policy.prepare_delivery(
+            payload, period="morning", target_date=DAY, today=when.date(), timezone="UTC",
+            as_of=when, scheduled_delivery=scheduled,
+        )
+    for hour in (12, 13, 16):
+        result = decide(datetime(2026, 10, 9, hour, 30, tzinfo=UTC))
+        assert result["status"] == ("ready" if complete else "deferred")
+        if complete:
+            assert not result["facts_only"]
+        else:
+            assert result["reason"] == "sleep_incomplete"
+    assert decide(datetime(2026, 10, 10, 0, 0, tzinfo=UTC))["status"] == "deferred"
+
+
+def test_morning_never_downgrades_to_facts_only():
+    payload = complete_morning()
+    now = datetime(2026, 10, 9, 12, 29, 59, tzinfo=UTC)
+    assert prepare(payload, period="morning", now=now)["facts_only"] is False
+    for extra in ({"sync_degraded": True}, {"sync_status": "partial"}):
+        result = prepare(payload, period="morning", now=now, **extra)
+        assert result["status"] == "deferred" and "payload" not in result
+    payload["report_context"]["training_history"]["prior_7d_verified"] = False
+    assert prepare(payload, period="morning", now=now)["reason"] == "stored_data_incomplete"
 
 
 def test_morning_window_follows_configured_wake_times():
@@ -119,9 +149,9 @@ def test_morning_window_follows_configured_wake_times():
         DAY, "morning", "Asia/Shanghai", morning_window=(time(6, 45), time(10, 15)),
     )
     assert window["scheduled_for"] == "2026-10-08T22:45:00Z"
-    assert window["partial_fallback_after"] == "2026-10-09T02:15:00Z"
-    assert window["late_after"] == window["delivery_target_at"] == "2026-10-09T02:45:00Z"
-    assert window["deadline_at"] == "2026-10-09T03:45:00Z"
+    assert window["partial_fallback_after"] is window["late_after"] is None
+    assert window["delivery_target_at"] == "2026-10-09T02:45:00Z"
+    assert window["deadline_at"] == "2026-10-09T16:00:00Z"
     with pytest.raises(ValueError):
         delivery_policy.scheduled_report_window(
             DAY, "morning", "UTC", morning_window=(time(11), time(7, 30)),
@@ -129,11 +159,7 @@ def test_morning_window_follows_configured_wake_times():
 
 
 def test_full_morning_report_can_go_out_as_soon_as_the_window_opens():
-    payload = profile(period="morning")
-    payload["features"]["sleep"] = {
-        "status": "AVAILABLE", "duration_minutes": 420, "wake_time": "07:20:00", "finished": True,
-    }
-    payload["report_context"]["training_history"] = {"status": "COMPLETE", "prior_7d_verified": True}
+    payload = complete_morning()
     assert prepare(payload, period="morning", now=datetime(2026, 10, 9, 7, 25, tzinfo=UTC))["status"] == "deferred"
     result = prepare(payload, period="morning", now=datetime(2026, 10, 9, 7, 35, tzinfo=UTC))
     assert result["status"] == "ready"

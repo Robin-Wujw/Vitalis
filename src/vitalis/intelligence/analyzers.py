@@ -195,6 +195,13 @@ class SleepAnalyzer:
         wake_at = local_clock_at(raw.day, record.get("wake_time"), raw.timezone_name)
         recorded = minutes_after(wake_at, raw.heart_rate_seen_until)
         checked = minutes_after(wake_at, raw.sleep_checked_at)
+        proof = raw.wake_corroboration
+        if proof is not None:
+            leave = record.get("out_of_bed_at")
+            if isinstance(leave, str):
+                leave = datetime.fromisoformat(leave)
+            if (proof.wake_at, proof.duration_minutes, proof.out_of_bed_at) != (wake_at, duration, leave):
+                proof = None
         observed_fields = record.get("observed_fields") or []
         if not isinstance(observed_fields, (list, tuple, set)):
             observed_fields = []
@@ -230,7 +237,8 @@ class SleepAnalyzer:
             usual_duration_minutes=round(usual, 1) if usual is not None else None,
             recorded_after_wake_minutes=recorded,
             checked_after_wake_minutes=checked,
-            finished=main_sleep_finished(duration, recorded, checked),
+            finished=main_sleep_finished(duration, recorded, checked) or proof is not None,
+            wake_corroboration=proof,
             limitations=limitations,
             limitation_labels=labels(limitations, LIMITATION_LABELS),
         ), state

@@ -24,6 +24,7 @@ from vitalis.intelligence.contracts import (
     Sex,
     TrainingPreferences,
     UserProfile,
+    WakeCorroboration,
 )
 if TYPE_CHECKING:
     from vitalis.adapters.persistence import HealthRepository
@@ -114,6 +115,7 @@ class RawDailyProfile:
     heart_rate_seen_until: datetime | None = None
     # Request start of that complete, successful sleep response.
     sleep_checked_at: datetime | None = None
+    wake_corroboration: WakeCorroboration | None = None
     sleep_by_day: dict[date, dict] = field(default_factory=dict)
     activity_by_day: dict[date, dict] = field(default_factory=dict)
     training_by_day: dict[date, dict] = field(default_factory=dict)
@@ -181,6 +183,10 @@ class ProfileLoader:
         day_start, day_end = local_day_utc_bounds(day, zone_name)
         raw.sleep_checked_at, raw.heart_rate_seen_until = self.repo.sleep_confirmation(
             user_id, day_start, day_end, cutoff,
+        )
+        raw.wake_corroboration = self.repo.wake_corroboration(
+            user_id, day, timezone_name=zone_name, until=cutoff,
+            checked_at=raw.sleep_checked_at, data_until=raw.heart_rate_seen_until,
         )
         raw.activity_by_day = _records_by_day(self.repo.activity_range(user_id, start, day))
         raw.training_by_day = _records_by_day(self.repo.training_range(user_id, start, day))

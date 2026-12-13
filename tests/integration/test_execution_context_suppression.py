@@ -68,7 +68,7 @@ def test_suppressed_run_cannot_enqueue_repoint_or_rearm_notifications():
         assert existing.analysis_run_id == normal.run.id
         assert existing.status == "deferred"
         assert repo.rearm_unavailable_notification_deliveries(user, silent.run.id, DAY) == 0
-        assert repo.rearm_morning_deferred_notification_delivery(user, silent.run.id, DAY) == 0
+        assert repo.rearm_unavailable_notification_deliveries(user, silent.run.id, DAY, period="morning") == 0
         assert repo.refresh_existing_calendar_notification_deliveries(user, silent.run.id, DAY) == 0
         assert repo._repoint_notification_delivery(existing, silent.run.id).analysis_run_id == normal.run.id
         with pytest.raises(ValueError, match="suppressed"):

@@ -1233,6 +1233,11 @@ def test_scheduled_reports_continue_past_oversized_optional_workout_detail(perio
                 assert not report.success and len(jobs) == 1
                 assert jobs[0].target_date == date(2026, 8, 1)
                 assert jobs[0].delivery_period is None
+            elif period == "morning":
+                assert report.progress["status"] in {"succeeded", "partial"}
+                assert sum(job.delivery_period == "morning" for job in jobs) == int(report.success)
+                silent, = [job for job in jobs if job.delivery_period is None]
+                assert silent.execution_context["notification_policy"] == "suppress"
             else:
                 assert report.progress["status"] in {"succeeded", "partial"}
                 assert len(jobs) == 1 and jobs[0].status == "queued"
@@ -1258,6 +1263,11 @@ def test_scheduled_sync_enqueues_analysis_without_inline_delivery(period):
                 orm.AnalysisJob.user_id.in_(user_ids),
                 orm.AnalysisJob.target_date == date(2026, 8, 1),
             ).all()
+            if period == "morning":
+                silent = [job for job in jobs if job.delivery_period is None]
+                assert {job.user_id for job in silent} == set(user_ids)
+                assert all(job.execution_context["notification_policy"] == "suppress" for job in silent)
+                jobs = [job for job in jobs if job.delivery_period is not None]
             assert len(jobs) == 2
             assert {job.delivery_period for job in jobs} == {period}
             assert {job.status for job in jobs} == {"queued"}

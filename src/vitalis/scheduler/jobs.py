@@ -16,14 +16,13 @@ from vitalis.application.delivery_policy import EVENING_SCHEDULE
 
 log = logging.getLogger("vitalis.scheduler")
 
-MORNING_FALLBACK_NO_FACTS_REASON = "morning_fallback_no_facts"
 # The evening report is a cron job; the morning follows the wake window below.
 EVENING_REPORT_SYNC_DAYS = 1
 CATCH_UP_GRACE = timedelta(minutes=2)
 MORNING_PROBE_TRIGGER = "morning_probe"
 MORNING_REPORT_SYNC_DAYS = 2
-# One retry when a morning sync ends without writing anything.
-MORNING_REPORT_SYNCS_PER_DAY = 2
+READINESS_PROBE_TRIGGER = "readiness_probe"
+SLOW_PROBE_INTERVAL = timedelta(minutes=30)
 MORNING_WAKE_CHECK_SECONDS = 60
 # Off-peak shadow batch: after the nightly sync, before the earliest wake window.
 SHADOW_BATCH_TIME = (3, 30)
@@ -222,23 +221,12 @@ def _morning_window(day: date) -> dict[str, datetime]:
     )
     return {
         key: datetime.fromisoformat(window[key].replace("Z", "+00:00"))
-        for key in ("scheduled_for", "partial_fallback_after", "deadline_at")
+        for key in ("scheduled_for", "deadline_at")
     }
 
 
 def morning_wake_job(now: datetime | None = None) -> int:
-    """Start each user's morning report soon after they wake.
-
-    From the window start a sleep-only probe runs at most once per poll
-    interval, capped per day, until last night's main sleep is stored with a
-    plausible wake time that a read an hour later still shows, with device data
-    in that response reaching an hour beyond the wake. An extra probe
-    reads the source as soon as the wake time is an hour old. Then one full
-    morning sync queues the analysis whose delivery intent sends the report.
-    At the window end the morning sync runs anyway and the delivery policy
-    sends facts only or keeps a missed record. A restarted worker resumes from
-    the stored attempts, so no catch-up is needed.
-    """
+    """Wait for complete morning data throughout the report day, including after restart."""
     from zoneinfo import ZoneInfo
 
     current = now or _utc_now()
@@ -250,94 +238,136 @@ def morning_wake_job(now: datetime | None = None) -> int:
     for user_id in sorted(_get_authorized_users()):
         try:
             queued += int(_morning_wake_step(
-                user_id, today, current, window["partial_fallback_after"],
+                user_id, today, current,
             ) is not None)
         except Exception:
             log.exception("morning wake step failed: user=%s", user_id)
     return queued
 
 
-def _morning_wake_step(
-    user_id: str, today: date, now: datetime, wait_until: datetime,
-) -> str | None:
-    """Queue at most one probe or morning sync for one user; return which."""
-    from vitalis.adapters.persistence import HealthRepository, session_scope
+def _morning_confirmation(repo, user_id: str, today: date, now: datetime):
+    """Use the same latest-read evidence before starting sync and before sending."""
     from vitalis.application.delivery_policy import morning_sleep_has_ended, morning_wake_settles_at
     from vitalis.time import local_day_utc_bounds
+
+    wake_time, sleep_minutes = repo.sleep_wake_summary(user_id, today)
+    start, end = local_day_utc_bounds(today, settings.timezone)
+    checked_at, data_until = repo.sleep_confirmation(user_id, start, end, now)
+    params = {"timezone": settings.timezone, "morning_window": settings.morning_wake_window()}
+    settles_at = morning_wake_settles_at(today, wake_time, sleep_minutes, **params)
+    reason = None
+    if settles_at is not None and settles_at <= now:
+        if morning_sleep_has_ended(
+            today, wake_time, sleep_minutes, data_until=data_until, checked_at=checked_at, **params,
+        ):
+            reason = "device_hour"
+        elif repo.wake_corroboration(
+            user_id, today, timezone_name=settings.timezone, until=now,
+            checked_at=checked_at, data_until=data_until,
+        ) is not None:
+            reason = "stable_sleep"
+    return reason, settles_at, checked_at, data_until
+
+
+def _morning_analysis_pending(repo, user_id: str, day: date) -> bool:
+    return any(
+        job.delivery_period == "morning" and job.status in {"queued", "running"}
+        for job in repo.analysis_jobs_for_target(user_id, day)
+    )
+
+
+def _morning_wake_step(user_id: str, today: date, now: datetime) -> str | None:
+    """Queue at most one read, using persisted attempts to pace retries."""
+    from vitalis.adapters.persistence import HealthRepository, session_scope
+    from vitalis.intelligence.sleep_completion import SETTLED_WAKE_MINUTES
+    from vitalis.time import local_clock_at
 
     with session_scope() as db:
         repo = HealthRepository(db)
         delivery = repo.notification_delivery_for_key(user_id, today, "morning")
-        waiting_for_sleep = (
-            delivery is not None and delivery.status == "deferred"
-            and delivery.last_error == "sleep_incomplete"
-        )
-        if delivery is not None and not waiting_for_sleep:
-            return None
-        if waiting_for_sleep and now >= wait_until:
-            # Reconciliation owns the existing intent's window-end fallback.
-            return None
-        attempts = repo.sync_attempts_for_trigger_prefix(
-            user_id, "zepp",
-            {"morning": f"morning:{today.isoformat()}:",
-             MORNING_PROBE_TRIGGER: f"morning-probe:{today.isoformat()}:"},
-        )
-        syncs = [row for row in attempts if row.trigger == "morning"]
-        probes = [row for row in attempts if row.trigger == MORNING_PROBE_TRIGGER]
-        if any(row.status in _ACTIVE_SYNC_STATES for row in syncs):
-            return None
-        if not waiting_for_sleep and any(row.status not in {"failed", "cancelled"} for row in syncs):
-            # Queued, running or finished: its analysis owns today's report.
-            return None
-        if not waiting_for_sleep and (
-            any(row.records_written for row in syncs) or len(syncs) >= MORNING_REPORT_SYNCS_PER_DAY
+        if delivery is not None and (
+            delivery.status != "deferred" or delivery.last_error not in {
+                "sleep_incomplete", "stored_data_incomplete", "snapshot_unavailable",
+            }
         ):
             return None
-        if any(row.status in _ACTIVE_SYNC_STATES for row in probes):
+        attempts = repo.sync_attempts_for_trigger_prefix(user_id, "zepp", {
+            "morning": f"morning:{today}:",
+            MORNING_PROBE_TRIGGER: f"morning-probe:{today}:",
+            READINESS_PROBE_TRIGGER: f"readiness-probe:{today}:",
+        })
+        if any(row.status in _ACTIVE_SYNC_STATES for row in attempts):
             return None
-        wake_time, sleep_minutes = repo.sleep_wake_summary(user_id, today)
-        day_start, day_end = local_day_utc_bounds(today, settings.timezone)
-        checked_at, data_until = repo.sleep_confirmation(user_id, day_start, day_end, now)
-        awake = morning_sleep_has_ended(
-            today, wake_time, sleep_minutes,
-            data_until=data_until,
-            checked_at=checked_at,
-            timezone=settings.timezone,
-            morning_window=settings.morning_wake_window(),
-        )
-        if not waiting_for_sleep and (awake or now >= wait_until):
-            reason = "sleep_found" if awake else "window_end"
-            _sync_user(
-                user_id, days=MORNING_REPORT_SYNC_DAYS, label="morning",
-                trigger_ref=f"morning:{today.isoformat()}:{len(syncs) + 1}",
-                repository=repo,
-            )
-            log.info(
-                "morning report sync queued: user=%s reason=%s probes=%s",
-                user_id, reason, len(probes),
-            )
-            return "morning"
-        if len(probes) >= settings.morning_wake_max_probes:
-            return None
-        latest = max((row.created_at for row in probes), default=None)
-        interval = timedelta(seconds=settings.morning_wake_poll_interval_seconds)
+        syncs = [row for row in attempts if row.trigger == "morning"]
+        probes = [row for row in attempts if row.trigger == MORNING_PROBE_TRIGGER]
+        prefetches = [row for row in attempts if row.trigger == READINESS_PROBE_TRIGGER]
         current = now.astimezone(timezone.utc).replace(tzinfo=None)
-        settles_at = morning_wake_settles_at(
-            today, wake_time, sleep_minutes,
-            timezone=settings.timezone, morning_window=settings.morning_wake_window(),
-        )
+        last = syncs[-1] if syncs else None
+        retry_due = True
+        waiting_for_sleep = delivery is not None and delivery.last_error == "sleep_incomplete"
+        if last is not None:
+            immediate_retry = len(syncs) == 1 and not last.records_written and last.status in {"failed", "cancelled"}
+            retry_due = immediate_retry or current >= (last.finished_at or last.created_at) + SLOW_PROBE_INTERVAL
+            if not retry_due and not waiting_for_sleep:
+                return None
+            if last.status == "succeeded" and _morning_analysis_pending(repo, user_id, today):
+                return None
+
+        reason, settles_at, checked_at, data_until = _morning_confirmation(repo, user_id, today, now)
+        if reason:
+            if not retry_due:
+                return None
+            if (waiting_for_sleep and last is not None and last.status == "succeeded"
+                    and checked_at is not None and now < checked_at + timedelta(minutes=5)):
+                # Give a successful follow-up probe time to refresh the existing
+                # delivery. An abandoned analysis must not block it indefinitely.
+                return None
+            # The usual two days cover yesterday and today. Include the rest of
+            # the required week only if the workout ledger has an older gap.
+            history = repo.training_history_coverage(
+                user_id, today - timedelta(days=7), today - timedelta(days=MORNING_REPORT_SYNC_DAYS),
+                now, timezone_name=settings.timezone,
+            )
+            days = MORNING_REPORT_SYNC_DAYS if history["status"] == "COMPLETE" else 8
+            _sync_user(
+                user_id, days=days, label="morning",
+                trigger_ref=f"morning:{today}:{len(syncs) + 1}", repository=repo,
+            )
+            log.info("morning report sync queued: user=%s reason=%s probes=%s",
+                     user_id, reason, len(probes))
+            return "morning"
+
+        latest = probes[-1].created_at if probes else None
+        fast_until = local_clock_at(today, settings.morning_wake_end, settings.timezone)
+        slow = now >= fast_until or len(probes) >= settings.morning_wake_max_probes
+        interval = SLOW_PROBE_INTERVAL if slow else timedelta(seconds=settings.morning_wake_poll_interval_seconds)
         settled = None if settles_at is None else settles_at.astimezone(timezone.utc).replace(tzinfo=None)
-        # Read the source once as soon as the wake time is an hour old, so the
-        # report follows it closely rather than up to a poll interval later.
         confirm = settled is not None and settled <= current and (latest is None or latest < settled)
-        if not confirm and latest is not None and current < latest + interval:
+        if confirm or latest is None or current >= latest + interval:
+            _sync_user(
+                user_id, days=1, label=MORNING_PROBE_TRIGGER,
+                trigger_ref=f"morning-probe:{today}:{len(probes) + 1}",
+                repository=repo, sleep_only=True,
+            )
+            return "probe"
+
+        # Fetch the separate overnight metrics while the wake is settling. A
+        # corrected wake gets its own read; repeated stale uploads are paced.
+        if settles_at is None or checked_at is None or data_until is None:
             return None
-        _sync_user(
-            user_id, days=1, label=MORNING_PROBE_TRIGGER,
-            trigger_ref=f"morning-probe:{today.isoformat()}:{len(probes) + 1}",
-            repository=repo, sleep_only=True,
-        )
-        return "probe"
+        wake_at = settles_at - timedelta(minutes=SETTLED_WAKE_MINUTES)
+        if not wake_at <= data_until <= checked_at <= now:
+            return None
+        prefix = f"readiness-probe:{today}:{wake_at:%H%M}:"
+        reads = [row for row in prefetches if row.trigger_ref.startswith(prefix)]
+        if reads and (now < settles_at or current < reads[-1].created_at + (
+                timedelta(hours=1) if slow else SLOW_PROBE_INTERVAL)):
+            return None
+        if prefetches and current < prefetches[-1].created_at + timedelta(minutes=5):
+            return None
+        _sync_user(user_id, days=1, label=READINESS_PROBE_TRIGGER,
+                   trigger_ref=f"{prefix}{len(reads) + 1}", repository=repo)
+        return "readiness_probe"
 
 
 def evening_analysis_job() -> None:
@@ -552,6 +582,24 @@ MAX_NOTIFICATION_ATTEMPTS = 3
 NOTIFICATION_LEASE_SECONDS = 300
 
 
+def _morning_snapshot_blocker(repo, user_id: str, day: date, payload: dict) -> str | None:
+    """Check for new evidence between the analysis and the send lease."""
+    sleep = repo.get_sleep(user_id, day)
+    saved = (payload.get("features") or {}).get("sleep") or {}
+    syncs = repo.sync_attempts_for_trigger_prefix(user_id, "zepp", {"morning": f"morning:{day}:"})
+    if syncs and syncs[-1].status != "succeeded":
+        return "stored_data_incomplete"
+    if sleep is not None or syncs:
+        if not sleep or (
+            sleep.get("wake_time") != saved.get("wake_time")
+            or sleep.get("sleep_duration") != saved.get("duration_minutes")
+        ):
+            return "sleep_incomplete"
+        if not _morning_confirmation(repo, user_id, day, _utc_now())[0]:
+            return "sleep_incomplete"
+    return None
+
+
 def drain_notification_deliveries(*, max_deliveries: int = 1) -> int:
     """Claim durable intents and complete sends; accepted rows are only polled."""
     from vitalis.adapters.daily_push import DailyPushDeliveryError, _provider_result
@@ -590,13 +638,17 @@ def drain_notification_deliveries(*, max_deliveries: int = 1) -> int:
         else:
             try:
                 with session_scope() as db:
-                    snapshot = HealthRepository(db).notification_delivery_snapshot(
+                    repo = HealthRepository(db)
+                    snapshot = repo.notification_delivery_snapshot(
                         delivery["id"], delivery["user_id"], delivery["analysis_run_id"],
                         delivery["lease_token"],
                     )
                     payload = dict(snapshot.payload) if snapshot is not None else None
-                if payload is None:
-                    status, error = "deferred", "snapshot_unavailable"
+                    blocked = None
+                    if payload is not None and delivery["period"] == "morning":
+                        blocked = _morning_snapshot_blocker(repo, delivery["user_id"], delivery["target_date"], payload)
+                if payload is None or blocked:
+                    status, error = "deferred", blocked or "snapshot_unavailable"
                 else:
                     from vitalis.adapters import daily_push
                     if delivery["period"] in {"weekly", "monthly"}:
@@ -719,7 +771,7 @@ def drain_notification_polls(*, max_polls: int = 1) -> int:
 
 
 def reconcile_deferred_daily_reports() -> int:
-    """Rearm deferred daily intents once usable facts or the wait end arrive."""
+    """Rearm a waiting report only when all required observations are available."""
     from vitalis.time import local_today
 
     if not settings.push_user or not settings.pushplus_token:
@@ -727,12 +779,12 @@ def reconcile_deferred_daily_reports() -> int:
     today = local_today()
     now = _utc_now()
     return sum(
-        _reconcile_deferred_reports_for_day(target, today=today, now=now)
+        _reconcile_deferred_reports_for_day(target, now=now)
         for target in (today - timedelta(days=1), today)
     )
 
 
-def _reconcile_deferred_reports_for_day(target: date, *, today: date, now: datetime) -> int:
+def _reconcile_deferred_reports_for_day(target: date, *, now: datetime) -> int:
     """Include yesterday's evening intent until its finite delivery deadline."""
     import hashlib
 
@@ -748,9 +800,7 @@ def _reconcile_deferred_reports_for_day(target: date, *, today: date, now: datet
     )
     from vitalis.application.jobs import create_analysis_job
 
-    window = _morning_window(target)
-    fallback = window["partial_fallback_after"]
-    deadline = window["deadline_at"]
+    deadline = _morning_window(target)["deadline_at"]
     evening_window = scheduled_report_window(target, "evening", settings.timezone)
     evening_scheduled = datetime.fromisoformat(
         evening_window["scheduled_for"].replace("Z", "+00:00")
@@ -758,11 +808,9 @@ def _reconcile_deferred_reports_for_day(target: date, *, today: date, now: datet
     evening_deadline = datetime.fromisoformat(
         evening_window["deadline_at"].replace("Z", "+00:00")
     )
-    periods = ["morning"] if target == today else []
+    periods = ["morning"]
     if evening_scheduled <= now < evening_deadline:
         periods.append("evening")
-    if not periods:
-        return 0
     changed = 0
     with session_scope() as db:
         repo = HealthRepository(db)
@@ -778,13 +826,12 @@ def _reconcile_deferred_reports_for_day(target: date, *, today: date, now: datet
                 "snapshot_unavailable",
                 "sleep_incomplete",
                 "stored_data_incomplete",
-                MORNING_FALLBACK_NO_FACTS_REASON,
             )),
         ).order_by(NotificationDelivery.created_at).limit(2)).scalars().all()
         if not rows:
             return 0
         pending = ", ".join(f"{row.period}:{row.last_error}" for row in rows)
-        if "morning" in periods and now >= deadline:
+        if now >= deadline:
             changed += repo.expire_morning_deferred_notification_delivery(
                 owner.id, target, now=now
             )
@@ -795,12 +842,12 @@ def _reconcile_deferred_reports_for_day(target: date, *, today: date, now: datet
                 return changed
         snapshot = repo.latest_analysis_snapshot(owner.id, "daily", target)
         if snapshot is None:
-            recoverable = [
-                row for row in rows
-                if not (row.period == "morning" and row.last_error == MORNING_FALLBACK_NO_FACTS_REASON)
-            ]
-            if not recoverable:
-                return changed
+            if all(row.period == "morning" for row in rows):
+                # A retry updates the input revision after every batch. Its own
+                # final analysis takes precedence over silent recovery work.
+                syncs = repo.sync_attempts_for_trigger_prefix(owner.id, "zepp", {"morning": f"morning:{target}:"})
+                if any(s.status in _ACTIVE_SYNC_STATES for s in syncs) or _morning_analysis_pending(repo, owner.id, target):
+                    return changed
             material = (
                 f"{owner.id}:{target}:{owner.analysis_input_revision}:"
                 f"{_current_analysis_config_digest()}"
@@ -818,25 +865,9 @@ def _reconcile_deferred_reports_for_day(target: date, *, today: date, now: datet
                     stored_profile_is_usable(snapshot.payload, target, row.period)
                     and has_same_day_facts(snapshot.payload)
                 )
-                if row.period == "morning":
-                    if usable and row.last_error == "sleep_incomplete":
-                        changed += repo.rearm_morning_deferred_notification_delivery(
-                            owner.id, snapshot.analysis_run_id, target
-                        )
-                    elif usable and row.last_error != MORNING_FALLBACK_NO_FACTS_REASON:
-                        changed += repo.rearm_unavailable_notification_deliveries(
-                            owner.id, snapshot.analysis_run_id, target, period="morning",
-                        )
-                    elif row.last_error == "sleep_incomplete" and fallback <= now < deadline:
-                        # The wake window is over: send what was observed, or
-                        # keep the missed record when there is nothing to show.
-                        if has_same_day_facts(snapshot.payload):
-                            changed += repo.rearm_morning_deferred_notification_delivery(
-                                owner.id, snapshot.analysis_run_id, target
-                            )
-                        else:
-                            changed += int(repo.mark_morning_fallback_no_facts(owner.id, target))
-                elif usable and evening_scheduled <= now < evening_deadline:
+                if row.period == "morning" and _morning_snapshot_blocker(repo, owner.id, target, snapshot.payload):
+                    continue
+                if usable:
                     changed += repo.rearm_unavailable_notification_deliveries(
                         owner.id, snapshot.analysis_run_id, target, period=row.period,
                     )

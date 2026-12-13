@@ -114,8 +114,8 @@ def run_daily_push(
 
 
 def _feedback_url(user_id: str, day: date, period: str, retrospective: bool) -> str | None:
-    """Issue a one-time feedback link when the API has a reachable address."""
-    if not settings.public_url or retrospective or period not in {"morning", "evening"}:
+    """Issue a feedback link only for deployments that opt in."""
+    if not settings.report_feedback_links or not settings.public_url or retrospective or period not in {"morning", "evening"}:
         return None
     from vitalis.bootstrap import get_feedback_link_service
 

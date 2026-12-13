@@ -34,13 +34,14 @@ DELIVERY_NOW = datetime(2026, 8, 29, 1, 45, 0, tzinfo=timezone.utc)
 def _expected_scheduled_morning_payload(payload):
     metadata = {
         "scheduled_for": "2026-08-28T23:30:00Z",
-        "partial_fallback_after": "2026-08-29T05:00:00Z",
-        "late_after": "2026-08-29T05:30:00Z",
+        "partial_fallback_after": None,
+        "late_after": None,
         "delivery_target_at": "2026-08-29T05:30:00Z",
-        "deadline_at": "2026-08-29T06:30:00Z",
-        "allowed_delay_seconds": 25200,
+        "deadline_at": "2026-08-29T16:00:00Z",
+        "allowed_delay_seconds": 59400,
         "timezone": "Asia/Shanghai",
-        "required_signals": ["sleep_complete", "prior_7d_training_history"],
+        "required_signals": ["sleep_complete", "prior_7d_training_history", "sleep_hrv", "sleep_rhr",
+                             "skin_temperature_delta_c", "sync_complete"],
         "as_of": None,
         "delivered_as_of": "2026-08-29T01:45:00Z",
         "late": False,
@@ -188,7 +189,12 @@ def test_scheduler_delivers_exact_saved_run_without_filesystem_marker(
         "report_context": {"training_history": {
             "status": "COMPLETE", "prior_7d_verified": True,
         }},
-        "features": {"sleep": {"status": "AVAILABLE", "wake_time": "08:00:00", "finished": True}},
+        "features": {
+            "sleep": {"status": "AVAILABLE", "wake_time": "08:00:00", "finished": True, "duration_minutes": 435},
+            "hrv": {"status": "AVAILABLE", "preferred_metric": "sleep_hrv", "value_ms": 47,
+                    "rhr_metric": "sleep_rhr", "rhr_bpm": 56},
+            "overnight_vitals": {"status": "AVAILABLE", "skin_temperature_delta_c": 0.1},
+        },
     }
     try:
         with factory.begin() as db:
@@ -249,7 +255,12 @@ def test_dispatcher_delivers_before_sync_invalidates_saved_snapshot(tmp_path, mo
         "report_context": {"training_history": {
             "status": "COMPLETE", "prior_7d_verified": True,
         }},
-        "features": {"sleep": {"status": "AVAILABLE", "wake_time": "08:00:00", "finished": True}},
+        "features": {
+            "sleep": {"status": "AVAILABLE", "wake_time": "08:00:00", "finished": True, "duration_minutes": 435},
+            "hrv": {"status": "AVAILABLE", "preferred_metric": "sleep_hrv", "value_ms": 47,
+                    "rhr_metric": "sleep_rhr", "rhr_bpm": 56},
+            "overnight_vitals": {"status": "AVAILABLE", "skin_temperature_delta_c": 0.1},
+        },
     }
     try:
         with factory.begin() as db:
@@ -476,7 +487,12 @@ def test_claimed_delivery_uses_latest_eligible_run_before_sending(
         "report_context": {"training_history": {
             "status": "COMPLETE", "prior_7d_verified": True,
         }},
-        "features": {"sleep": {"status": "AVAILABLE", "wake_time": "08:00:00", "finished": True}},
+        "features": {
+            "sleep": {"status": "AVAILABLE", "wake_time": "08:00:00", "finished": True, "duration_minutes": 435},
+            "hrv": {"status": "AVAILABLE", "preferred_metric": "sleep_hrv", "value_ms": 47,
+                    "rhr_metric": "sleep_rhr", "rhr_bpm": 56},
+            "overnight_vitals": {"status": "AVAILABLE", "skin_temperature_delta_c": 0.1},
+        },
     }
     old_payload = {**base_payload, "report_marker": "old"}
     new_payload = {**base_payload, "report_marker": "new"}
@@ -715,7 +731,12 @@ def test_http_5xx_marks_outbox_delivery_uncertain(tmp_path, monkeypatch):
         "report_context": {"training_history": {
             "status": "COMPLETE", "prior_7d_verified": True,
         }},
-        "features": {"sleep": {"status": "AVAILABLE", "wake_time": "08:00:00", "finished": True}},
+        "features": {
+            "sleep": {"status": "AVAILABLE", "wake_time": "08:00:00", "finished": True, "duration_minutes": 435},
+            "hrv": {"status": "AVAILABLE", "preferred_metric": "sleep_hrv", "value_ms": 47,
+                    "rhr_metric": "sleep_rhr", "rhr_bpm": 56},
+            "overnight_vitals": {"status": "AVAILABLE", "skin_temperature_delta_c": 0.1},
+        },
     }
     try:
         with factory.begin() as db:

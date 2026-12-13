@@ -5,13 +5,13 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import exists, or_, select, update
+from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from vitalis.application.jobs import MAX_ANALYSIS_ATTEMPTS
 from vitalis.application.ports import AnalysisJobState, IdempotencyConflict, JobClaim
-from vitalis.adapters.persistence.models import AnalysisJob, AnalysisRun, User
+from vitalis.adapters.persistence.models import AnalysisJob, AnalysisRun, SyncAttempt, User
 
 
 _INPUT_CHANGED_ERROR = "analysis_input_changed"
@@ -122,7 +122,21 @@ class SqlAnalysisJobRepository:
             AnalysisJob.status == "queued",
             (AnalysisJob.status == "running") & (AnalysisJob.lease_expires_at <= now),
         )
-        claimable = due & (AnalysisJob.attempt_count < MAX_ANALYSIS_ATTEMPTS)
+        # Don't spend minutes analysing a morning's intermediate source writes
+        # between short batches. Leave other users and explicit work eligible.
+        writing_morning = exists(select(SyncAttempt.id).where(
+            SyncAttempt.user_id == AnalysisJob.user_id,
+            SyncAttempt.trigger == "morning",
+            SyncAttempt.status.in_(("queued", "running")),
+            SyncAttempt.created_at >= now - timedelta(minutes=15),
+        ))
+        intermediate = and_(
+            AnalysisJob.status == "queued", AnalysisJob.delivery_period.is_(None),
+            AnalysisJob.execution_context["origin"].as_string() == "morning",
+            AnalysisJob.execution_context["notification_policy"].as_string() == "suppress",
+            writing_morning,
+        )
+        claimable = due & (AnalysisJob.attempt_count < MAX_ANALYSIS_ATTEMPTS) & ~intermediate.is_(True)
         owner = AnalysisJob.user_id == user_id if user_id is not None else True
         with self._sessions() as db:
             exhausted_candidates = db.execute(

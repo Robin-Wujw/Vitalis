@@ -126,14 +126,7 @@ def test_unconfirmed_sleep_defers_interpretation_but_keeps_the_evening_review():
         )
 
     assert scheduled("morning", 10)["status"] == "deferred"
-    fallback = scheduled("morning", 13)
-    assert fallback["facts_only_reason"] == "sleep_unconfirmed"
-    morning = MorningBriefingEngine().build(fallback["payload"])
-    assert any(m.key == "hrv" and m.value == 83 for m in morning.metrics)
-    assert not morning.action_plan and not morning.alerts
-    for template in ("html", "markdown"):
-        body = render_report(morning, template).content
-        assert "明显高于平时" not in body and "准备度" not in body
+    assert scheduled("morning", 13)["reason"] == "sleep_incomplete"
     evening = scheduled("evening", 23)
     assert not evening["facts_only"]
     report = EveningBriefingEngine().build(evening["payload"])

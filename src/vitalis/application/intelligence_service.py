@@ -87,7 +87,6 @@ _DELIVERY_FAILURE_CODES = frozenset({
     "stale_plan_expired",
     "sleep_incomplete",
     "stored_data_incomplete",
-    "morning_fallback_no_facts",
     "worker_not_running",
     "delivery_not_created",
     "unusable_sync_state",

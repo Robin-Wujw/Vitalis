@@ -43,9 +43,10 @@ def test_report_started_within_an_hour_of_the_final_wake_is_early():
     assert result["passes"] is False
 
 
-def test_the_window_end_fallback_is_not_an_early_start():
+def test_an_early_start_cannot_hide_behind_the_old_fallback():
     result = _summary([_day(date(2026, 10, 19), "12:30", "13:00", "13:05")])
-    assert result["early_reports"] == 0
+    assert result["early_reports"] == 1
+    assert result["passes"] is False
     assert result["days"][0]["waited_for_window_end"] is True
 
 

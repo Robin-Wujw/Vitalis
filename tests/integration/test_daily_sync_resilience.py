@@ -68,9 +68,9 @@ def test_failed_first_stream_still_fetches_daily_facts(factory, kind, trigger):
         assert all(chunk.status in {"succeeded", "unavailable", "failed"} for chunk in chunks)
         jobs = db.query(orm.AnalysisJob).filter_by(user_id="owner", target_date=DAY).all()
         assert len(jobs) == 1
-        if jobs:
-            assert jobs[0].target_date == DAY
-            assert jobs[0].delivery_period == (None if trigger == "manual" else trigger)
+        assert jobs[0].delivery_period == ("evening" if trigger == "evening" else None)
+        if trigger == "morning":
+            assert jobs[0].execution_context["notification_policy"] == "suppress"
 
 
 def test_backoff_does_not_delay_other_available_streams(factory):
@@ -147,7 +147,12 @@ def test_wire_resource_limit_uses_optional_scheduled_detail_gate(factory, monkey
             assert not repo.workout("owner", detail.stages["params"]["workout_id"]).detail_synced
             assert len(repo.sleep_range("owner", DAY, DAY)) == 1
             jobs = db.query(orm.AnalysisJob).filter_by(user_id="owner", target_date=DAY).all()
-            assert len(jobs) == 1
+            if trigger == "morning":
+                assert sum(job.delivery_period == "morning" for job in jobs) == int(report.success)
+                silent, = [job for job in jobs if job.delivery_period is None]
+                assert silent.execution_context["notification_policy"] == "suppress"
+            else:
+                assert len(jobs) == 1
     finally:
         client.close()
 

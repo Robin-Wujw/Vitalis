@@ -148,11 +148,12 @@ def test_new_heart_rate_does_not_replace_the_sleep_responses_watermark(repositor
     )
 
 
-@pytest.mark.parametrize(("with_sleep", "fail_after_sleep", "persistence_seconds"), [
-    (True, False, 0), (False, False, 0), (True, True, 0), (True, False, 5),
+@pytest.mark.parametrize(("sleep_kind", "fail_after_sleep", "persistence_seconds"), [
+    ("clock", False, 0), ("absent", False, 0), ("timed", True, 0),
+    ("timed", False, 5), ("device", False, 0),
 ])
 def test_sleep_probe_persists_only_its_own_sleep_and_heart_rate_evidence(
-    tmp_path, monkeypatch, with_sleep, fail_after_sleep, persistence_seconds,
+    tmp_path, monkeypatch, sleep_kind, fail_after_sleep, persistence_seconds,
 ):
     import base64
     import json
@@ -179,9 +180,18 @@ def test_sleep_probe_persists_only_its_own_sleep_and_heart_rate_evidence(
             return result
 
         monkeypatch.setattr(SyncManager, "_persist_record", slow_persist)
-    summary = {"tz": 28800, "stp": {"ttl": 500}}
+    with_sleep = sleep_kind != "absent"
+    merged = sleep_kind in {"clock", "timed"}
+    bed_timing = sleep_kind in {"timed", "device"}
+    summary = {"tz": 28800, "stp": {"ttl": 500}, "sn": "synthetic-device"}
     if with_sleep:
-        summary["slp"] = {"st": "00:30", "ed": "08:00", "wk": 0}
+        summary["slp"] = {"st": "00:30", "ed": "08:00", "wk": 0, "isMerged": int(merged)}
+    if bed_timing:
+        summary["slp"].update({
+            "st": int((window.start + timedelta(minutes=30)).timestamp()),
+            "ed": int((window.start + timedelta(hours=8)).timestamp()),
+            "wk": 10, "is": 20, "lb": 10, "obt": 10, "ebt": 490,
+        })
     if fail_after_sleep:
         def fail(*_args, **_kwargs):
             raise ValueError("synthetic heart-rate parse failure after the sleep write")
@@ -207,13 +217,30 @@ def test_sleep_probe_persists_only_its_own_sleep_and_heart_rate_evidence(
     attempt = coordinator.create_attempt(
         "probe-reader", window=window, trigger="morning_probe", options={"sleep_only": True},
     )
-    coordinator.run_attempt(attempt.id)
+    result = coordinator.run_attempt(attempt.id)
+    assert "main_sleep_by_day" not in repr(coordinator.public_status(attempt.id))
+    assert "main_sleep_by_day" not in repr(result.progress)
     with factory() as db:
         repo = HealthRepository(db)
         chunk = repo.sync_chunks(attempt.id)[0]
         assert chunk.status == ("failed" if fail_after_sleep else "succeeded")
         assert chunk.finished_at == clock[0].replace(tzinfo=None)
         assert chunk.stages["sleep_dates"] == ([day.isoformat()] if with_sleep else [])
+        observations = chunk.stages.get("main_sleep_by_day", {})
+        if with_sleep and merged and not fail_after_sleep:
+            assert set(observations) == {day.isoformat()}
+            observation = observations[day.isoformat()]
+            assert set(observation) == {"wake_time", "sleep_duration", "out_of_bed_at"}
+            assert observation["wake_time"] == "08:00:00"
+            assert observation["sleep_duration"] == (440 if bed_timing else 450)
+            if bed_timing:
+                assert datetime.fromisoformat(observation["out_of_bed_at"]) == (
+                    window.start + timedelta(hours=8, minutes=10)
+                )
+            else:
+                assert observation["out_of_bed_at"] is None
+        else:
+            assert observations == {}
         assert chunk.stages["heart_rate_seen_until"] == ({} if fail_after_sleep else {
             day.isoformat(): (now - timedelta(minutes=1)).isoformat(),
         })

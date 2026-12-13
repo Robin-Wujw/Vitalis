@@ -443,6 +443,25 @@ class PeriodActivityMetric(BaseModel):
     limitations: list[str] = Field(default_factory=list)
 
 
+class WakeCorroboration(BaseModel):
+    """Evidence for confirming an unchanged main sleep with an account revision."""
+
+    source: Literal["zepp"] = "zepp"
+    sleep_scope: Literal["user_fused"] = "user_fused"
+    revision_scope: Literal["user_summary"] = "user_summary"
+    wake_at: datetime
+    out_of_bed_at: datetime
+    duration_minutes: float
+    stable_since: datetime
+    checked_at: datetime
+    revision_at: datetime
+    fetched_at: datetime
+    reference_window_days: int
+    reference_nights: int
+    reference_coverage: float = Field(ge=0, le=1)
+    median_duration_minutes: float
+
+
 class SleepFeatures(BaseModel):
     status: Availability
     status_label: str = ""
@@ -483,11 +502,9 @@ class SleepFeatures(BaseModel):
     )
     finished: bool = Field(
         default=False,
-        description=(
-            "A successful sleep read after 60 minutes still shows the wake time and contains "
-            "device data reaching at least 60 minutes beyond it"
-        ),
+        description="Rechecked after 60 minutes with either a full device hour or corroborated stable sleep",
     )
+    wake_corroboration: WakeCorroboration | None = None
     limitations: list[str] = Field(default_factory=list)
     limitation_labels: list[str] = Field(default_factory=list)
 

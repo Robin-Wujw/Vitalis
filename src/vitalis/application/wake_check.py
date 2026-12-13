@@ -1,11 +1,7 @@
 """Daily record of the wake-triggered morning report, for the one-week review.
 
-Per day: the stored wake time, when the morning sync was queued (the read
-that found a main sleep an hour old, or the window end), how many probes ran,
-and when the report intent was created and last updated.  A morning sync
-queued before the finally stored wake time means the report started from a
-partial overnight upload; one queued less than an hour after it, before the
-window end, started before the user was up.
+Every morning sync is checked against the final stored wake time. Even
+a delayed upload is subject to the same minimum waiting time.
 """
 
 from __future__ import annotations
@@ -51,7 +47,7 @@ def summarize(days: list[WakeDay], *, timezone_name: str, poll_interval_seconds:
         partial += int(started_early)
         at_window_end = bool(synced and synced.time() >= window_end)
         within_hour = bool(
-            wake and synced and not at_window_end
+            wake and synced
             and synced < wake + timedelta(minutes=SETTLED_WAKE_MINUTES)
         )
         early += int(within_hour)

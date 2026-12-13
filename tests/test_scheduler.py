@@ -210,7 +210,8 @@ def test_reconcile_deferred_daily_reports_queues_one_idempotent_reanalysis(
             runner=lambda _claim: "unused",
         )
 
-        assert jobs.reconcile_deferred_daily_reports() == expected
+        # Rollover closes the old wait but must never create a recovery job for it.
+        assert jobs.reconcile_deferred_daily_reports() == (1 if offset == -1 else expected)
         assert jobs.reconcile_deferred_daily_reports() == 0
         with factory() as db:
             rows = db.query(AnalysisJob).all()

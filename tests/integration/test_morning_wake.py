@@ -41,7 +41,7 @@ def wake(tmp_path, monkeypatch):
         for offset in range(1, 15):
             night = DAY - timedelta(days=offset)
             db.add(SleepRecord(user_id="owner", date=night, data={
-                "date": night.isoformat(), "sleep_duration": USUAL_MINUTES, "wake_time": "08:36:00",
+                "source_scope": "user_fused", "date": night.isoformat(), "sleep_duration": USUAL_MINUTES, "wake_time": "08:36:00",
             }))
 
     @contextmanager
@@ -119,6 +119,9 @@ def run_until(state, end: datetime, *, step=timedelta(minutes=1), on_tick=None, 
             on_tick(state.now)
         jobs.morning_wake_job(now=state.now)
         with state.factory.begin() as db:
+            db.query(SyncAttempt).filter_by(trigger="readiness_probe", status="queued").update(
+                {"status": "succeeded"}
+            )
             for row in db.query(SyncAttempt).filter(
                 SyncAttempt.trigger == jobs.MORNING_PROBE_TRIGGER,
                 SyncAttempt.status == "queued",
@@ -165,7 +168,9 @@ def morning_syncs(state):
 
 
 @pytest.mark.parametrize(("wake_at", "written_at"), [((8, 40), (8, 50)), ((9, 57), (10, 6))])
-def test_morning_sync_starts_once_the_stored_wake_is_an_hour_old(wake, wake_at, written_at):
+def test_morning_sync_starts_once_the_stored_wake_is_an_hour_old(wake, wake_at, written_at, monkeypatch):
+    from vitalis.adapters.persistence import HealthRepository
+    monkeypatch.setattr(HealthRepository, "training_history_coverage", lambda *a, **kw: {"status": "COMPLETE"})
     wake.now = local(7, 25)
     written = local(*written_at)
     settled = local(*wake_at) + timedelta(hours=1)
@@ -193,20 +198,65 @@ def test_morning_sync_starts_once_the_stored_wake_is_an_hour_old(wake, wake_at, 
                for index, item in enumerate(probes(wake), 1))
 
 
-def test_no_sleep_probes_up_to_the_cap_then_falls_back_at_the_window_end(wake, monkeypatch):
+def test_morning_sync_covers_all_seven_prior_days_when_older_workouts_are_unverified(wake):
+    store_sleep(wake, "08:00:00", 420)
+    upload_heart_rate(wake, local(9), local(9))
+    read_sleep(wake, local(9))
+    wake.now = local(9, 1)
+    assert jobs.morning_wake_job(now=wake.now) == 1
+    assert morning_syncs(wake)[0][1] == 8
+
+
+def test_no_sleep_probes_up_to_the_cap_then_slows_down_without_a_fallback(wake, monkeypatch):
     monkeypatch.setattr(settings, "morning_wake_max_probes", 6)
     wake.now = local(7, 30)
     run_until(wake, local(14, 45))
-    assert len(probes(wake)) == 6
-    assert [item[4] for item in morning_syncs(wake)] == [local(13, 0)]
+    assert len(probes(wake)) > 6
+    assert probes(wake)[6][4] - probes(wake)[5][4] == timedelta(minutes=30)
+    assert [item[4] for item in morning_syncs(wake)] == []
 
 
-def test_the_default_probes_cover_the_window_until_one_pm(wake):
+def test_an_afternoon_upload_can_still_confirm_sleep_after_the_fast_probes(wake):
     wake.now = local(7, 30)
     run_until(wake, local(13, 30))
     probe_times = [item[4] for item in probes(wake)]
-    assert (len(probe_times), probe_times[-1]) == (22, local(12, 45))
-    assert [item[4] for item in morning_syncs(wake)] == [local(13, 0)]
+    assert len(probe_times) > 22
+    assert probe_times[-1] == local(13, 15)
+    assert morning_syncs(wake) == []
+    store_sleep(wake, "08:20:00", 415)
+    upload_heart_rate(wake, local(13, 31), local(13, 31))
+    run_until(wake, local(14))
+    assert [item[4] for item in morning_syncs(wake)] == [local(13, 46)]
+
+
+def test_readiness_prefetched_once_per_updated_wake_without_starting_the_morning(wake):
+    store_sleep(wake, "06:50:00", 310)
+    upload_heart_rate(wake, local(6, 50), local(6, 55))
+    wake.now = local(7, 30)
+    run_until(wake, local(9, 30))
+    store_sleep(wake, "09:25:00", 465)
+    upload_heart_rate(wake, local(9, 25), local(9, 29))
+    run_until(wake, local(10, 30))
+    reads = [item for item in wake.queued if item[0] == "readiness_probe"]
+    assert len({item[2] for item in reads}) == len(reads)
+    assert all(b[4] - a[4] >= timedelta(minutes=30) for a, b in zip(reads, reads[1:])
+               if a[2].rsplit(":", 1)[0] == b[2].rsplit(":", 1)[0])
+    reads = [item for item in reads if item[2].endswith(":1")]
+    assert len(reads) == 2
+    assert all(days == 1 and not sleep_only for _, days, _, sleep_only, _ in reads)
+    assert reads[0][2] != reads[1][2]
+    assert reads[0][4] < local(7, 45) and local(9, 30) <= reads[1][4] < local(9, 45)
+    assert morning_syncs(wake) == []
+
+
+def test_unconfirmed_or_short_sleep_does_not_trigger_readiness(wake):
+    store_sleep(wake, "06:50:00", 100)
+    upload_heart_rate(wake, local(6, 50), local(6, 55))
+    wake.now = local(7, 30)
+    run_until(wake, local(8, 0))
+    store_sleep(wake, "07:45:00", 250)
+    run_until(wake, local(8, 30))
+    assert not [item for item in wake.queued if item[0] != "morning_probe"]
 
 
 def test_a_normal_night_read_minutes_after_the_wake_waits_an_hour(wake):
@@ -326,7 +376,7 @@ def test_a_mid_night_upload_does_not_start_the_morning(wake):
 def test_nothing_runs_outside_the_window_or_after_a_delivery_exists(wake):
     store_sleep(wake, "08:36:00", 455)
     assert jobs.morning_wake_job(now=local(7, 29)) == 0
-    assert jobs.morning_wake_job(now=local(14, 30)) == 0
+    assert jobs.morning_wake_job(now=local(0, 0)) == 0
     with wake.factory.begin() as db:
         db.add(AnalysisRun(
             id="manual-run", user_id="owner", target_date=DAY, status="SUCCEEDED",
@@ -410,6 +460,7 @@ def test_morning_sync_is_retried_once_only_when_it_wrote_nothing(wake, status, w
     store_sleep(wake, "08:36:00", 455)
     upload_heart_rate(wake, local(9, 36), local(9, 36))
     read_sleep(wake, local(9, 36))
+    wake.now = local(9, 37)
     wake.status, wake.written = status, written
     assert jobs.morning_wake_job(now=local(9, 37)) == 1
     wake.status, wake.written = "failed", 0
@@ -447,3 +498,164 @@ def test_sleep_only_is_reserved_for_the_wake_probe(trigger, options):
 
     with pytest.raises(ZeppAuthError):
         ZeppSyncCoordinator().create_attempt("owner", days=1, trigger=trigger, options=options)
+
+
+def stable_summary(wake, *, duration=425, offset=2, omit=None, changed=False, history=True):
+    from vitalis.adapters.persistence.models import DailyMetric
+    if not history:
+        forget_usual_nights(wake)
+    store_sleep(wake, "08:00:00", duration)
+    upload_heart_rate(wake, local(8), local(8, 12))
+    read_sleep(wake, local(8, 15))
+    read_sleep(wake, local(9))
+    with wake.factory.begin() as db:
+        sleep = db.query(SleepRecord).filter_by(user_id="owner", date=DAY).one()
+        marker = {"sleep_duration": duration, "wake_time": "08:00:00", "out_of_bed_at": local(8, 5).isoformat()}
+        sleep.data = {**sleep.data, **marker, "source_scope": "user_fused"}
+        for chunk in db.query(SyncChunk).order_by(SyncChunk.started_at):
+            if changed and chunk.started_at == local(8, 15).replace(tzinfo=None):
+                marker = {**marker, "sleep_duration": duration - 22}
+            else:
+                marker = {**marker, "sleep_duration": duration}
+            chunk.stages = {**chunk.stages, "main_sleep_by_day": {DAY.isoformat(): marker}}
+        for metric, value, unit in [("sleep_hrv", 48, "ms"), ("sleep_rhr", 55, "bpm"), ("skin_temp_delta", 0, "C")]:
+            if metric != omit:
+                db.add(DailyMetric(
+                    user_id="owner", source="zepp", source_scope="user_summary", device_id="", date=DAY,
+                    metric=metric, value=value, unit=unit, qualification="vendor_reference",
+                    observed_at=local(0).replace(tzinfo=None), fetched_at=local(8, 20).replace(tzinfo=None),
+                    revision_at=(local(8) + timedelta(minutes=offset)).replace(tzinfo=None),
+                ))
+
+
+@pytest.mark.parametrize("options,expected", [
+    ({}, True), ({"duration": 265}, False), ({"history": False}, False),
+    ({"omit": "sleep_hrv"}, False), ({"omit": "skin_temp_delta"}, False), ({"omit": "sleep_rhr"}, False),
+    ({"changed": True}, False), ({"offset": -45}, False), ({"offset": 45}, False),
+])
+def test_cross_confirmation_requires_stable_sleep_and_aligned_whole_revision(wake, options, expected):
+    stable_summary(wake, **options)
+    wake.now = local(9, 1)
+    jobs.morning_wake_job(now=wake.now)
+    assert bool(morning_syncs(wake)) is expected
+
+
+def test_cross_confirmation_cannot_start_before_an_hour(wake):
+    stable_summary(wake)
+    wake.now = local(8, 59)
+    jobs.morning_wake_job(now=wake.now)
+    assert morning_syncs(wake) == []
+
+
+def test_partial_morning_keeps_retrying_without_another_immediate_full_sync(wake):
+    store_sleep(wake, "08:00:00", 420)
+    upload_heart_rate(wake, local(9), local(9))
+    read_sleep(wake, local(9))
+    wake.now, wake.status, wake.written = local(9, 1), "partial", 15
+    assert jobs.morning_wake_job(now=wake.now) == 1
+    assert jobs.morning_wake_job(now=local(9, 30)) == 0
+    wake.now = local(9, 31)
+    assert jobs.morning_wake_job(now=wake.now) == 1
+    assert len(morning_syncs(wake)) == 2
+
+
+def test_queued_source_analysis_waits_until_the_full_morning_sync_finishes(wake, monkeypatch):
+    from vitalis.adapters.persistence import HealthRepository, analysis_jobs, repositories
+    monkeypatch.setattr(repositories, "ANALYSIS_REFRESH_DAYS", 100_000)
+    monkeypatch.setattr(analysis_jobs, "_now", lambda: local(9, 3).replace(tzinfo=None))
+    queue = analysis_jobs.SqlAnalysisJobRepository(wake.factory)
+    with wake.factory.begin() as db:
+        repo = HealthRepository(db)
+        db.add(SyncAttempt(
+            id="syncing", user_id="owner", trigger="morning", request_key="start",
+            window_start=local(0).replace(tzinfo=None), window_end=local(23).replace(tzinfo=None),
+            status="queued", created_at=local(9, 1).replace(tzinfo=None), timezone="Asia/Shanghai",
+        ))
+        job = repo.enqueue_analysis_job(
+            "owner", DAY, event_type="source_sync", source="zepp",
+            execution_context={"origin": "morning", "notification_policy": "suppress"},
+        )
+    assert queue.claim(300) is None
+    with wake.factory.begin() as db:
+        db.get(SyncAttempt, "syncing").status = "succeeded"
+    assert queue.claim(300).id == job.id
+
+
+def test_last_failed_reread_invalidates_same_wake_before_delivery(wake, monkeypatch):
+    from vitalis.adapters.persistence import HealthRepository
+
+    store_sleep(wake, "08:00:00", 420)
+    upload_heart_rate(wake, local(9), local(9))
+    read_sleep(wake, local(9))
+    monkeypatch.setattr(jobs, "_utc_now", lambda: local(9, 5))
+    payload = {"features": {"sleep": {"wake_time": "08:00:00", "duration_minutes": 420}}}
+    with wake.factory() as db:
+        assert jobs._morning_snapshot_blocker(HealthRepository(db), "owner", DAY, payload) is None
+    read_sleep(wake, local(9, 3))
+    with wake.factory.begin() as db:
+        chunk = db.query(SyncChunk).order_by(SyncChunk.started_at.desc()).first()
+        chunk.status = "failed"
+        chunk.parse_status = "failed"
+    with wake.factory() as db:
+        assert jobs._morning_snapshot_blocker(HealthRepository(db), "owner", DAY, payload) == "sleep_incomplete"
+
+
+@pytest.mark.parametrize("sync_status", ["queued", "succeeded"])
+def test_deferred_morning_does_not_preempt_its_own_sync_or_analysis(wake, monkeypatch, sync_status):
+    from vitalis.adapters.persistence.models import AnalysisJob
+
+    monkeypatch.setattr(settings, "push_user", "owner")
+    with wake.factory.begin() as db:
+        db.add(AnalysisRun(
+            id="stale", user_id="owner", target_date=DAY, status="SUCCEEDED",
+            started_at=local(9).replace(tzinfo=None),
+            intelligence_version=contracts.INTELLIGENCE_VERSION,
+            decision_policy_version=contracts.DECISION_POLICY_VERSION,
+            evidence_version=contracts.EVIDENCE_VERSION,
+        ))
+        db.flush()
+        db.add(NotificationDelivery(
+            id="waiting", user_id="owner", analysis_run_id="stale", period="morning",
+            target_date=DAY, status="deferred", last_error="stored_data_incomplete",
+        ))
+        db.add(SyncAttempt(
+            id="retry", user_id="owner", trigger="morning", trigger_ref=f"morning:{DAY}:2", request_key="retry",
+            window_start=local(0).replace(tzinfo=None), window_end=local(23).replace(tzinfo=None),
+            status=sync_status, created_at=local(9, 32).replace(tzinfo=None), timezone="Asia/Shanghai",
+        ))
+        if sync_status == "succeeded":
+            db.add(AnalysisJob(
+                id="final", user_id="owner", target_date=DAY, status="queued",
+                idempotency_key="final", request_hash="final", delivery_period="morning",
+            ))
+    monkeypatch.setattr("vitalis.application.jobs.create_analysis_job",
+                        lambda *_: pytest.fail("redundant analysis ahead of a morning retry"))
+    assert jobs._reconcile_deferred_reports_for_day(DAY, now=local(9, 34)) == 0
+
+
+@pytest.mark.parametrize("reason", ["snapshot_unavailable", "sleep_incomplete", "stored_data_incomplete", None])
+def test_missing_or_unusable_analysis_cannot_permanently_stall_the_report(wake, reason):
+    store_sleep(wake, "08:00:00", 420)
+    upload_heart_rate(wake, local(9), local(9))
+    read_sleep(wake, local(9))
+    wake.now, wake.status = local(9, 1), "succeeded"
+    assert jobs.morning_wake_job(now=wake.now) == 1
+    if reason:
+        with wake.factory.begin() as db:
+            db.add(AnalysisRun(
+                id="stale", user_id="owner", target_date=DAY, status="SUCCEEDED",
+                started_at=local(9, 2).replace(tzinfo=None),
+                intelligence_version=contracts.INTELLIGENCE_VERSION,
+                decision_policy_version=contracts.DECISION_POLICY_VERSION,
+                evidence_version=contracts.EVIDENCE_VERSION,
+            ))
+            db.flush()
+            db.add(NotificationDelivery(
+                id="waiting", user_id="owner", analysis_run_id="stale",
+                period="morning", target_date=DAY, status="deferred", last_error=reason,
+            ))
+    assert jobs.morning_wake_job(now=local(9, 2)) == 0
+    wake.now = local(9, 31)
+    assert jobs.morning_wake_job(now=wake.now) == 1
+    assert len(morning_syncs(wake)) == 2
+    assert jobs.morning_wake_job(now=local(9, 32)) == 0

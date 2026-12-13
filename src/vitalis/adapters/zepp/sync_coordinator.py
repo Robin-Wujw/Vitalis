@@ -509,6 +509,21 @@ class ZeppSyncCoordinator:
         repository: HealthRepository | None = None,
     ) -> orm.SyncAttempt | None:
         options = dict(options or {})
+        readiness_probe = trigger == "readiness_probe"
+        if readiness_probe:
+            # Restrict the internal probe before interpreting any caller options.
+            if (set(options) - {"source_mode", "decode_dense_files", "execution_context"}
+                    or options.get("decode_dense_files") is True):
+                raise ZeppAuthError("晨间预取只允许读取当日 readiness", kind="invalid_request")
+            options["execution_context"] = {"origin": trigger, "notification_policy": "suppress"}
+        if trigger == "morning":
+            # Source writes and the workout coverage ledger may be analysed
+            # before the whole sync succeeds. They must never rearm a delivery.
+            context = dict(options.get("execution_context") or {})
+            options["completion_execution_context"] = context
+            options["execution_context"] = {
+                "origin": trigger, **context, "notification_policy": "suppress",
+            }
         if options.get("raw_request") is not None:
             from vitalis.application.vendor_request import validate_raw_request
             options["raw_request"] = validate_raw_request(options["raw_request"])
@@ -531,7 +546,7 @@ class ZeppSyncCoordinator:
         # Freeze auto mode before computing request identity. Explicit False is
         # metadata-only; specialized probes never acquire dense archive work.
         options["decode_dense_files"] = (
-            not (sleep_only or workout_only or detail_only)
+            not (sleep_only or readiness_probe or workout_only or detail_only)
             if decode_dense is None else decode_dense
         )
         if sleep_only != (trigger == "morning_probe"):
@@ -578,7 +593,14 @@ class ZeppSyncCoordinator:
             options["detail_refresh_before"] = refresh_before.isoformat().replace("+00:00", "Z")
         window = self._window(window, days)
         timezone_name = timezone_name or self._configured_timezone()
-        manifest = None if detail_only else self._manifest(window, options, timezone_name)
+        if readiness_probe:
+            day = local_day(window.start, timezone_name)
+            if window != FetchWindow.local_dates(day, day, timezone_name):
+                raise ZeppAuthError("晨间预取仅支持单个完整本地日", kind="invalid_request")
+            manifest = [item for item in self._manifest(window, options, timezone_name)
+                        if item["health_stream"] == "daily_summary/readiness"]
+        else:
+            manifest = None if detail_only else self._manifest(window, options, timezone_name)
         if "streams" in options:
             selected = options["streams"]
             if (trigger != "manual" or workout_only or detail_only or sleep_only
@@ -1266,9 +1288,21 @@ class ZeppSyncCoordinator:
                     "incomplete_reason": incomplete_reason if incomplete else None,
                 }
                 if chunk["stream"] == "sleep":
+                    # A device-only reading must break the chain of matching
+                    # Zepp account summaries even if the values happen to agree.
+                    main_sleep_by_day = {}
+                    if report.status == "success" and not incomplete:
+                        for day in report.sleep_dates:
+                            sleep = repo.get_sleep(user.id, date.fromisoformat(day))
+                            if sleep is not None and sleep.get("source_scope") == "user_fused":
+                                main_sleep_by_day[day] = {
+                                    key: sleep.get(key)
+                                    for key in ("wake_time", "sleep_duration", "out_of_bed_at")
+                                }
                     stage_status.update(
                         sleep_dates=report.sleep_dates,
                         heart_rate_seen_until=report.heart_rate_seen_until,
+                        main_sleep_by_day=main_sleep_by_day,
                     )
                 final_status = "succeeded"
                 error_kind = report.error_kind
@@ -1330,7 +1364,8 @@ class ZeppSyncCoordinator:
         )
         if optional_detail_limit or (chunk["stream"] == "devices" and kind != "auth"):
             status, retry_at = "unavailable", None
-        elif kind in {"network", "service", "timeout"} and claim.chunk["attempt_count"] < MAX_CHUNK_ATTEMPTS:
+        elif (kind in {"network", "service", "timeout"} and attempt.get("trigger") != "readiness_probe"
+              and claim.chunk["attempt_count"] < MAX_CHUNK_ATTEMPTS):
             status = "retry_wait"
             retry_at = self._backoff(claim.chunk["attempt_count"])
         elif kind == "not_available" and chunk["allow_unavailable"]:
@@ -1437,9 +1472,21 @@ class ZeppSyncCoordinator:
         }:
             return
         trigger = attempt.get("trigger")
-        if trigger in {"nightly", "freshness", "morning_probe"}:
+        if trigger == "readiness_probe":
+            # Changed readings already enqueue a suppressed source_sync job.
+            # A probe can neither confirm sleep nor own the morning delivery.
+            return
+        options = attempt.get("options") or {}
+        execution_context = options.get("execution_context") or {}
+        if trigger == "morning":
+            if terminal_status == "succeeded":
+                execution_context = options.get("completion_execution_context", execution_context)
+            else:
+                execution_context = {**execution_context, "notification_policy": "suppress"}
+            delivery_period = None if execution_context.get("notification_policy") == "suppress" else trigger
+        elif trigger in {"nightly", "freshness", "morning_probe"}:
             delivery_period = None
-        elif trigger in {"morning", "evening", "weekly", "monthly"}:
+        elif trigger in {"evening", "weekly", "monthly"}:
             delivery_period = trigger
         elif trigger in {"manual", "pairing_initial", "oauth_callback", "token_import"}:
             delivery_period = None
@@ -1511,7 +1558,7 @@ class ZeppSyncCoordinator:
             target_date,
             delivery_period,
             reason=f"{trigger} sync reached {terminal_status}",
-            execution_context=attempt.get("options", {}).get("execution_context") or {},
+            execution_context=execution_context,
         ) is not None:
             return
         repository.enqueue_analysis_job(
@@ -1524,7 +1571,7 @@ class ZeppSyncCoordinator:
             reason=f"{trigger} sync reached {terminal_status}",
             idempotency_key=key,
             delivery_period=delivery_period,
-            execution_context=attempt.get("options", {}).get("execution_context"),
+            execution_context=execution_context,
         )
 
     def _finish_attempt(self, attempt: dict[str, Any], token: str, epoch: int, *, timeout: bool = False) -> str:
@@ -1804,6 +1851,8 @@ class ZeppSyncCoordinator:
                     # from the old attempt, including needs_login transitions.
                     return
             trigger = attempt.trigger
+            if trigger == "readiness_probe":
+                return
             ref = attempt.trigger_ref or ""
             pairing_id = ref
             link_digest = None

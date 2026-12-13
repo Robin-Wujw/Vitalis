@@ -8,6 +8,7 @@ from vitalis.adapters import daily_push
 from vitalis.adapters.persistence import init_db
 from vitalis.adapters.persistence import database
 from vitalis.adapters.persistence.models import (
+    SleepRecord,
     AnalysisRun,
     AnalysisSnapshot,
     NotificationDelivery,
@@ -49,7 +50,12 @@ def _payload(*, sleep_complete: bool, same_day_facts: bool, finished: bool | Non
         "wake_time": "08:00:00" if stored else None,
         "finished": sleep_complete if finished is None else finished,
     }
-    features = {"sleep": sleep}
+    features = {
+        "sleep": sleep,
+        "hrv": {"status": "AVAILABLE", "preferred_metric": "sleep_hrv", "value_ms": 42,
+                "rhr_metric": "sleep_rhr", "rhr_bpm": 55},
+        "overnight_vitals": {"status": "AVAILABLE", "skin_temperature_delta_c": 0.0},
+    }
     if same_day_facts:
         features["activity"] = {
             "status": "AVAILABLE",
@@ -197,106 +203,34 @@ def test_sleep_arrival_rearms_and_sends_full_morning_report(
     assert _delivery(isolated_database).status == "accepted"
 
 
-def test_fallback_after_the_wake_window_sends_facts_only(
-    isolated_database, monkeypatch,
+@pytest.mark.parametrize("finished,has_facts", [(False, True), (None, False), (None, True)])
+def test_unfinished_morning_keeps_waiting_in_the_afternoon_without_transport(
+    isolated_database, monkeypatch, finished, has_facts,
 ):
-    _seed(
-        isolated_database,
-        _payload(sleep_complete=False, same_day_facts=True),
-        "sleep_incomplete",
-    )
-    monkeypatch.setattr(
-        jobs,
-        "_utc_now",
-        lambda: datetime(2026, 8, 29, 5, 5, tzinfo=UTC),
-    )
-    sent = []
-
-    class OfflinePush:
-        def __init__(self, pushplus_token, **kwargs):
-            pass
-
-        def push_daily_profile(self, user_id, profile, period):
-            sent.append(profile)
-            return {"_pushplus_handler": "ok"}
-
-    monkeypatch.setattr(daily_push, "PushService", OfflinePush)
-    monkeypatch.setattr(
-        daily_push,
-        "_delivery_now",
-        lambda: datetime(2026, 8, 29, 5, 5, tzinfo=UTC),
-    )
-    monkeypatch.setattr(daily_push, "local_today", lambda: DAY)
-
-    assert jobs.reconcile_deferred_daily_reports() == 1
-    assert _delivery(isolated_database).status == "pending"
-    assert jobs.drain_notification_deliveries() == 1
-    assert sent[0]["delivery_metadata"]["facts_only"] is True
-    assert sent[0]["delivery_metadata"]["coverage_reason"] == "sleep_incomplete"
-    assert _delivery(isolated_database).status == "accepted"
-
-
-def test_a_sleep_still_unfinished_at_one_pm_goes_out_as_facts_only(
-    isolated_database, monkeypatch,
-):
-    _seed(
-        isolated_database,
-        _payload(sleep_complete=False, same_day_facts=True, finished=False),
-        "sleep_incomplete",
-    )
-    sent = []
-
-    class OfflinePush:
-        def __init__(self, pushplus_token, **kwargs):
-            pass
-
-        def push_daily_profile(self, user_id, profile, period):
-            sent.append(profile)
-            return {"_pushplus_handler": "ok"}
-
-    monkeypatch.setattr(daily_push, "PushService", OfflinePush)
-    monkeypatch.setattr(daily_push, "local_today", lambda: DAY)
-    for now in (datetime(2026, 8, 29, 4, 55, tzinfo=UTC), datetime(2026, 8, 29, 5, 5, tzinfo=UTC)):
-        monkeypatch.setattr(jobs, "_utc_now", lambda now=now: now)
-        monkeypatch.setattr(daily_push, "_delivery_now", lambda now=now: now)
-        if now.hour == 4:
-            # 12:55 in Shanghai: the stored sleep may still be cut short, keep waiting.
-            assert jobs.reconcile_deferred_daily_reports() == 0
-            assert _delivery(isolated_database).status == "deferred"
-            continue
-        assert jobs.reconcile_deferred_daily_reports() == 1
-        assert jobs.drain_notification_deliveries() == 1
-    assert len(sent) == 1
-    assert sent[0]["delivery_metadata"]["facts_only"] is True
-    assert sent[0]["delivery_metadata"]["coverage_reason"] == "sleep_unconfirmed"
-    assert "decision" not in sent[0]
-    assert _delivery(isolated_database).status == "accepted"
-
-
-def test_fallback_without_same_day_facts_keeps_a_missed_record(
-    isolated_database, monkeypatch,
-):
-    _seed(
-        isolated_database,
-        _payload(sleep_complete=False, same_day_facts=False),
-        "sleep_incomplete",
-    )
-    monkeypatch.setattr(
-        jobs,
-        "_utc_now",
-        lambda: datetime(2026, 8, 29, 5, 5, tzinfo=UTC),
-    )
-    monkeypatch.setattr(
-        daily_push,
-        "PushService",
-        lambda **_: pytest.fail("no-facts fallback must not send"),
-    )
-
-    assert jobs.reconcile_deferred_daily_reports() == 1
+    _seed(isolated_database, _payload(
+        sleep_complete=False, same_day_facts=has_facts, finished=finished,
+    ), "sleep_incomplete")
+    monkeypatch.setattr(daily_push, "PushService", lambda **_: pytest.fail("must not send"))
+    for hour in (4, 5, 8):
+        now = datetime(2026, 8, 29, hour, 30, tzinfo=UTC)
+        monkeypatch.setattr(jobs, "_utc_now", lambda: now)
+        assert jobs.reconcile_deferred_daily_reports() == 0
+        assert jobs.drain_notification_deliveries() == 0
     row = _delivery(isolated_database)
-    assert row.status == "deferred"
-    assert row.last_error == "morning_fallback_no_facts"
-    assert jobs.drain_notification_deliveries() == 0
+    assert (row.status, row.last_error) == ("deferred", "sleep_incomplete")
+
+
+def test_waiting_morning_rearms_only_after_the_final_metric_arrives(isolated_database, monkeypatch):
+    payload = _payload(sleep_complete=True, same_day_facts=True)
+    payload["features"]["overnight_vitals"]["skin_temperature_delta_c"] = None
+    _seed(isolated_database, payload, "stored_data_incomplete")
+    monkeypatch.setattr(jobs, "_utc_now", lambda: datetime(2026, 8, 29, 3, 55, tzinfo=UTC))
+    assert jobs.reconcile_deferred_daily_reports() == 0
+    with isolated_database.begin() as db:
+        db.query(AnalysisSnapshot).one().payload = _payload(sleep_complete=True, same_day_facts=True)
+    assert jobs.reconcile_deferred_daily_reports() == 1
+    assert jobs.reconcile_deferred_daily_reports() == 0
+    assert _delivery(isolated_database).status == "pending"
 
 
 def test_delivery_query_exposes_only_whitelisted_failure_code(
@@ -305,11 +239,11 @@ def test_delivery_query_exposes_only_whitelisted_failure_code(
     _seed(
         isolated_database,
         _payload(sleep_complete=False, same_day_facts=False),
-        "morning_fallback_no_facts",
+        "stale_plan_expired",
     )
 
     delivery = get_intelligence_query().deliveries("owner")[0]
-    assert delivery["failure_code"] == "morning_fallback_no_facts"
+    assert delivery["failure_code"] == "stale_plan_expired"
 
     with isolated_database.begin() as db:
         db.query(NotificationDelivery).one().last_error = "private-detail"
@@ -317,7 +251,7 @@ def test_delivery_query_exposes_only_whitelisted_failure_code(
     assert delivery["failure_code"] is None
 
 
-def test_morning_deadline_closes_a_deferred_record(
+def test_rollover_closes_a_deferred_record_without_replay(
     isolated_database, monkeypatch,
 ):
     _seed(
@@ -328,11 +262,27 @@ def test_morning_deadline_closes_a_deferred_record(
     monkeypatch.setattr(
         jobs,
         "_utc_now",
-        lambda: datetime(2026, 8, 29, 6, 35, tzinfo=UTC),
+        lambda: datetime(2026, 8, 29, 16, 35, tzinfo=UTC),
     )
 
+    monkeypatch.setattr("vitalis.time.local_today", lambda: DAY + timedelta(days=1))
     assert jobs.reconcile_deferred_daily_reports() == 1
     row = _delivery(isolated_database)
     assert row.status == "deferred"
     assert row.last_error == "stale_plan_expired"
     assert jobs.drain_notification_deliveries() == 0
+
+
+def test_last_minute_sleep_extension_blocks_old_snapshot(isolated_database, monkeypatch):
+    _seed(isolated_database, _payload(sleep_complete=True, same_day_facts=True), "stored_data_incomplete")
+    now = datetime(2026, 8, 29, 1, 45, tzinfo=UTC)
+    monkeypatch.setattr(jobs, "_utc_now", lambda: now)
+    monkeypatch.setattr(daily_push, "_delivery_now", lambda: now)
+    monkeypatch.setattr(daily_push, "PushService", lambda **_: pytest.fail("old sleep must not be sent"))
+    assert jobs.reconcile_deferred_daily_reports() == 1
+    with isolated_database.begin() as db:
+        db.add(SleepRecord(user_id="owner", date=DAY, data={
+            "wake_time": "09:30:00", "sleep_duration": 510,
+        }))
+    assert jobs.drain_notification_deliveries() == 1
+    assert _delivery(isolated_database).last_error == "sleep_incomplete"

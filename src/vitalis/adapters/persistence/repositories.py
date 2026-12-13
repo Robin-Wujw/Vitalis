@@ -64,6 +64,7 @@ from vitalis.intelligence.contracts import (
     ProfileField,
     UserProfile,
     UserProfilePatch,
+    WakeCorroboration,
 )
 
 from vitalis.time import local_day, local_day_utc_bounds, local_timezone
@@ -314,6 +315,8 @@ class HealthRepository:
         priority = 5 if delivery_period or event_type in {
             "sync_completion", "pairing_initial_sync", "oauth_callback_sync", "token_import_sync",
         } else 0
+        if delivery_period == "morning":
+            priority = 6  # Analyze the completed morning before intermediate sync invalidations.
         streams = sorted({str(value) for value in (affected_streams or ()) if str(value)})
         key = idempotency_key or f"invalidation:{uuid4().hex}"
         payload = {
@@ -458,7 +461,7 @@ class HealthRepository:
         if row is None:
             return None
         row.delivery_period = delivery_period
-        row.priority = max(row.priority, 5)
+        row.priority = max(row.priority, 6 if delivery_period == "morning" else 5)
         row.reason = "; ".join(item for item in (row.reason, reason) if item)[:128]
         row.updated_at = datetime.utcnow()
         self.db.flush()
@@ -924,21 +927,7 @@ class HealthRepository:
         waiting to persist a response must not advance the wake confirmation.
         Later heart-rate streams cannot alter this response's evidence.
         """
-        rows = self.db.execute(
-            select(orm.SyncChunk, orm.SyncAttempt.timezone)
-            .join(orm.SyncAttempt, orm.SyncAttempt.id == orm.SyncChunk.attempt_id)
-            .where(
-                orm.SyncAttempt.user_id == user_id,
-                *([orm.SyncAttempt.id == attempt_id] if attempt_id is not None else []),
-                # No read of the day's sleep starts before the day does.
-                orm.SyncAttempt.created_at >= _naive_utc(start),
-                func.coalesce(orm.SyncChunk.health_stream, orm.SyncChunk.stream) == "sleep",
-                orm.SyncChunk.window_start >= _naive_utc(start),
-                orm.SyncChunk.window_start < _naive_utc(end),
-                orm.SyncChunk.finished_at <= _naive_utc(until),
-            )
-            .order_by(orm.SyncChunk.finished_at.desc(), orm.SyncChunk.id.desc())
-        ).all()
+        rows = self._sleep_reads(user_id, start, end, until, attempt_id=attempt_id)
         for chunk, zone in rows:
             stages = chunk.stages or {}
             day = local_day(start, zone).isoformat()
@@ -947,14 +936,7 @@ class HealthRepository:
             # This is the most recently published sleep. An incomplete writer
             # invalidates its confirmation; it cannot borrow an older read's
             # watermark. Empty/activity-only responses leave the sleep alone.
-            if (
-                chunk.status != "succeeded"
-                or chunk.fetch_status != "success"
-                or chunk.parse_status != "success"
-                or chunk.write_status != "success"
-                or chunk.records_written <= 0
-                or chunk.started_at is None
-            ):
+            if not self._successful_sleep_read(chunk):
                 return None, None
             seen_until = (stages.get("heart_rate_seen_until") or {}).get(day)
             try:
@@ -971,6 +953,112 @@ class HealthRepository:
                 observed.astimezone(timezone.utc) if observed is not None else None
             )
         return None, None
+
+    def _sleep_reads(self, user_id, start, end, until, *, attempt_id=None):
+        return self.db.execute(
+            select(orm.SyncChunk, orm.SyncAttempt.timezone)
+            .join(orm.SyncAttempt, orm.SyncAttempt.id == orm.SyncChunk.attempt_id)
+            .where(
+                orm.SyncAttempt.user_id == user_id,
+                *([orm.SyncAttempt.id == attempt_id] if attempt_id is not None else []),
+                # No read of the day's sleep starts before the day does.
+                orm.SyncAttempt.created_at >= _naive_utc(start),
+                func.coalesce(orm.SyncChunk.health_stream, orm.SyncChunk.stream) == "sleep",
+                orm.SyncChunk.window_start >= _naive_utc(start),
+                orm.SyncChunk.window_start < _naive_utc(end),
+                orm.SyncChunk.finished_at <= _naive_utc(until),
+            )
+            .order_by(orm.SyncChunk.finished_at.desc(), orm.SyncChunk.id.desc())
+        ).all()
+
+    @staticmethod
+    def _successful_sleep_read(chunk: orm.SyncChunk) -> bool:
+        return (
+            chunk.status == "succeeded" and chunk.fetch_status == "success"
+            and chunk.parse_status == "success" and chunk.write_status == "success"
+            and chunk.records_written > 0 and chunk.started_at is not None
+        )
+
+    def wake_corroboration(
+        self, user_id: str, day: date, *, timezone_name: str, until: datetime,
+        checked_at: datetime | None, data_until: datetime | None,
+    ) -> WakeCorroboration | None:
+        """Collect evidence from consecutive matching reads and one Zepp account revision."""
+        from vitalis.intelligence.sleep_completion import (
+            SETTLED_WAKE_MINUTES, USUAL_SLEEP_NIGHTS, corroborates_wake, usual_sleep_minutes,
+        )
+        from vitalis.time import local_clock_at
+
+        if checked_at is None or data_until is None:
+            return None
+        sleep = self.get_sleep(user_id, day) or {}
+        wake = local_clock_at(day, sleep.get("wake_time"), timezone_name)
+        if wake is None or sleep.get("source_scope") != "user_fused":
+            return None
+        settled = wake.astimezone(timezone.utc) + timedelta(minutes=SETTLED_WAKE_MINUTES)
+        if checked_at < settled or data_until >= settled:
+            return None
+        duration = sleep.get("sleep_duration")
+        if isinstance(duration, bool) or not isinstance(duration, (float, int)):
+            return None
+        try:
+            leave = datetime.fromisoformat(sleep["out_of_bed_at"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if leave.tzinfo is None or data_until < leave:
+            return None
+        start, end = local_day_utc_bounds(day, timezone_name)
+        stable_since = None
+        marker = {key: sleep.get(key) for key in ("wake_time", "sleep_duration", "out_of_bed_at")}
+        for chunk, zone in self._sleep_reads(user_id, start, end, until):
+            stages = chunk.stages or {}
+            if day.isoformat() not in stages.get("sleep_dates", []):
+                continue
+            if (zone != timezone_name or not self._successful_sleep_read(chunk)
+                    or (stages.get("main_sleep_by_day") or {}).get(day.isoformat()) != marker):
+                break
+            read = chunk.started_at.replace(tzinfo=timezone.utc)
+            if stable_since is None and read != checked_at:
+                return None
+            stable_since = read
+        if stable_since is None or stable_since == checked_at:
+            return None
+        units = {"sleep_hrv": "ms", "sleep_rhr": "bpm", "skin_temp_delta": "C"}
+        rows = self.db.scalars(select(orm.DailyMetric).where(
+            orm.DailyMetric.user_id == user_id, orm.DailyMetric.date == day,
+            orm.DailyMetric.source == "zepp", orm.DailyMetric.source_scope == "user_summary",
+            orm.DailyMetric.device_id == "", orm.DailyMetric.metric.in_(units),
+            orm.DailyMetric.qualification == "vendor_reference",
+            orm.DailyMetric.fetched_at <= _naive_utc(until),
+            orm.DailyMetric.observed_at >= _naive_utc(start), orm.DailyMetric.observed_at < _naive_utc(end),
+        )).all()
+        if {row.metric: row.unit for row in rows} != units:
+            return None
+        revisions = {row.revision_at for row in rows}
+        if len(revisions) != 1 or None in revisions:
+            return None
+        history = self.db.execute(select(orm.SleepRecord.date, orm.SleepRecord.data).where(
+            orm.SleepRecord.user_id == user_id, orm.SleepRecord.date < day,
+            orm.SleepRecord.date >= day - timedelta(days=USUAL_SLEEP_NIGHTS),
+        ))
+        durations = {
+            d: data["sleep_duration"] for d, data in history if data.get("source_scope") == "user_fused"
+            and type(data.get("sleep_duration")) in (float, int) and data["sleep_duration"] > 0
+        }
+        usual = usual_sleep_minutes(durations, day)
+        revision = rows[0].revision_at.replace(tzinfo=timezone.utc)
+        fetched = max(row.fetched_at for row in rows).replace(tzinfo=timezone.utc)
+        if usual is None or revision > fetched or not corroborates_wake(
+            wake=wake, checked=checked_at, observed=data_until, stable_since=stable_since,
+            out_of_bed=leave, revision=revision, duration=duration, usual=usual,
+        ):
+            return None
+        return WakeCorroboration(
+            wake_at=wake, checked_at=checked_at, stable_since=stable_since, out_of_bed_at=leave,
+            revision_at=revision, fetched_at=fetched, duration_minutes=duration,
+            reference_window_days=USUAL_SLEEP_NIGHTS, reference_nights=len(durations),
+            reference_coverage=len(durations) / USUAL_SLEEP_NIGHTS, median_duration_minutes=usual,
+        )
 
     def sleep_range(self, user_id: str, start: date, end: date) -> list[dict]:
         rows = self.db.execute(
@@ -5715,7 +5803,6 @@ class HealthRepository:
         "stale_plan_expired",
         "sleep_incomplete",
         "stored_data_incomplete",
-        "morning_fallback_no_facts",
         "unusable_sync_state",
         "transport_ambiguous",
         "transport_rejected",
@@ -6090,24 +6177,6 @@ class HealthRepository:
         self.db.flush()
         return result.rowcount
 
-    def mark_morning_fallback_no_facts(
-        self, user_id: str, target_date: date, *, now: datetime | None = None
-    ) -> bool:
-        """Keep a deferred morning intent auditable when no same-day facts exist."""
-        current = _naive_utc(now or datetime.now(timezone.utc))
-        result = self.db.execute(update(orm.NotificationDelivery).where(
-            orm.NotificationDelivery.user_id == user_id,
-            orm.NotificationDelivery.target_date == target_date,
-            orm.NotificationDelivery.period == "morning",
-            orm.NotificationDelivery.status == "deferred",
-            orm.NotificationDelivery.last_error == "sleep_incomplete",
-        ).values(
-            last_error="morning_fallback_no_facts",
-            updated_at=current,
-        ))
-        self.db.flush()
-        return bool(result.rowcount)
-
     def expire_morning_deferred_notification_delivery(
         self, user_id: str, target_date: date, *, now: datetime | None = None
     ) -> int:
@@ -6128,50 +6197,6 @@ class HealthRepository:
         ).values(
             last_error="stale_plan_expired",
             updated_at=current,
-        ))
-        self.db.flush()
-        return int(result.rowcount or 0)
-
-    def rearm_morning_deferred_notification_delivery(
-        self, user_id: str, analysis_run_id: str, target_date: date
-    ) -> int:
-        """Rearm a morning wait/fallback intent after usable facts are saved."""
-        run = self.db.execute(select(orm.AnalysisRun.id).where(
-            orm.AnalysisRun.id == analysis_run_id,
-            orm.AnalysisRun.user_id == user_id,
-            orm.AnalysisRun.target_date == target_date,
-            orm.AnalysisRun.status == "SUCCEEDED",
-        )).scalar_one_or_none()
-        if run is None:
-            raise ValueError("morning notification rearm requires a succeeded analysis run")
-        if self._notifications_suppressed(analysis_run_id):
-            return 0
-        result = self.db.execute(update(orm.NotificationDelivery).where(
-            orm.NotificationDelivery.user_id == user_id,
-            orm.NotificationDelivery.target_date == target_date,
-            orm.NotificationDelivery.period == "morning",
-            orm.NotificationDelivery.status == "deferred",
-            orm.NotificationDelivery.last_error == "sleep_incomplete",
-        ).values(
-            analysis_run_id=analysis_run_id,
-            status="pending",
-            attempt_count=0,
-            send_attempt_count=0,
-            poll_attempt_count=0,
-            send_attempt_id=None,
-            poll_attempt_id=None,
-            provider_id=None,
-            provider_status=None,
-            template=None,
-            renderer_version=None,
-            content_sha256=None,
-            last_error=None,
-            next_attempt_at=None,
-            next_poll_at=None,
-            lease_token=None,
-            lease_kind=None,
-            lease_expires_at=None,
-            updated_at=datetime.utcnow(),
         ))
         self.db.flush()
         return int(result.rowcount or 0)

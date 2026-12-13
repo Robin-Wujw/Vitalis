@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import UTC, date, datetime, time, timedelta
+from math import isfinite
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -18,19 +19,16 @@ from vitalis.intelligence.sleep_completion import (
     main_sleep_finished,
     minutes_after,
 )
-from vitalis.time import local_clock_at
+from vitalis.time import local_clock_at, local_day_utc_bounds
 
 ReportPeriod = Literal["morning", "evening"]
 
 
 _UNUSABLE_SYNC_STATES = {"needs_reauth", "token_required", "failed", "cancelled"}
-# Mornings follow the wake time: the report may go out from the window start,
-# stops waiting for a finished sleep at the window end (13:00, user decision
-# 2026-10-17), and only then turns late.
+# The end of the fast polling window is an operational target only.
 DEFAULT_MORNING_WINDOW = (time(7, 30), time(13, 0))
 EVENING_SCHEDULE = time(23, 0)
 LATE_AFTER_SECONDS = 30 * 60
-MORNING_DEADLINE_AFTER_WINDOW_SECONDS = 90 * 60
 # An evening report not sent by 00:30 is dropped rather than pushed while the
 # user sleeps (user decision 2026-10-18); the next morning covers late training.
 EVENING_DEADLINE_SECONDS = 90 * 60
@@ -53,10 +51,8 @@ def scheduled_report_window(
 ) -> dict:
     """Local report times expressed as finite real elapsed time in UTC.
 
-    ``scheduled_for`` is the earliest send time, ``partial_fallback_after`` ends
-    the wait for required data, ``late_after`` turns a send into a facts-only
-    report, ``delivery_target_at`` is the alert target, and ``deadline_at``
-    abandons the report.
+    A late morning continues waiting for all signals until the report date
+    changes. Only evening reports can downgrade to a facts-only payload.
     """
     zone = ZoneInfo(timezone)
     # Local wall-clock anchors; every offset below is real elapsed time in UTC.
@@ -65,10 +61,9 @@ def scheduled_report_window(
         if end <= start:
             raise ValueError("morning window end must be later than its start")
         scheduled = datetime.combine(target, start, tzinfo=zone).astimezone(UTC)
-        fallback = datetime.combine(target, end, tzinfo=zone).astimezone(UTC)
-        late_after = fallback + timedelta(seconds=LATE_AFTER_SECONDS)
-        target_at = late_after
-        deadline = fallback + timedelta(seconds=MORNING_DEADLINE_AFTER_WINDOW_SECONDS)
+        target_at = datetime.combine(target, end, tzinfo=zone).astimezone(UTC) + timedelta(seconds=LATE_AFTER_SECONDS)
+        _, deadline = local_day_utc_bounds(target, timezone)
+        fallback = late_after = None
     else:
         scheduled = datetime.combine(target, EVENING_SCHEDULE, tzinfo=zone).astimezone(UTC)
         fallback = late_after = scheduled + timedelta(seconds=LATE_AFTER_SECONDS)
@@ -76,13 +71,14 @@ def scheduled_report_window(
         deadline = scheduled + timedelta(seconds=EVENING_DEADLINE_SECONDS)
     return {
         "scheduled_for": _utc_text(scheduled),
-        "partial_fallback_after": _utc_text(fallback),
-        "late_after": _utc_text(late_after),
+        "partial_fallback_after": _utc_text(fallback) if fallback else None,
+        "late_after": _utc_text(late_after) if late_after else None,
         "delivery_target_at": _utc_text(target_at),
         "deadline_at": _utc_text(deadline),
         "allowed_delay_seconds": int((deadline - scheduled).total_seconds()),
         "timezone": timezone,
-        "required_signals": ["sleep_complete", "prior_7d_training_history"]
+        "required_signals": ["sleep_complete", "prior_7d_training_history", "sleep_hrv", "sleep_rhr",
+                             "skin_temperature_delta_c", "sync_complete"]
         if period == "morning" else ["same_day_facts", "training_history"],
     }
 
@@ -184,12 +180,6 @@ def sleep_is_complete(daily: dict) -> bool:
     return sleep is not None and sleep.get("finished") is True
 
 
-def sleep_is_unconfirmed(daily: dict) -> bool:
-    """A stored main sleep that may still be cut short by a mid-sleep upload."""
-    sleep = _stored_sleep(daily)
-    return sleep is not None and sleep.get("finished") is not True
-
-
 def training_history(daily: dict) -> dict | None:
     context = daily.get("report_context")
     history = context.get("training_history") if isinstance(context, dict) else None
@@ -214,17 +204,41 @@ def morning_facts_only_reason(daily: dict) -> str | None:
     return "prior_7d_unverified"
 
 
+def _reading(value: object) -> bool:
+    return isinstance(value, (float, int)) and not isinstance(value, bool) and isfinite(value)
+
+
+def missing_morning_signals(daily: dict) -> list[str]:
+    """Never substitute daytime HRV, a nocturnal mean, or a vendor score."""
+    features = daily.get("features") or {}
+    hrv = features.get("hrv") or {}
+    vitals = features.get("overnight_vitals") or {}
+    history = training_history(daily)
+    missing = []
+    if not sleep_is_complete(daily):
+        missing.append("sleep_complete")
+    if not history or history.get("prior_7d_verified") is not True:
+        missing.append("prior_7d_training_history")
+    if not (
+        hrv.get("status") == "AVAILABLE" and hrv.get("preferred_metric") == "sleep_hrv"
+        and _reading(hrv.get("value_ms")) and hrv["value_ms"] > 0
+        and not hrv.get("corroboration_affects_decision")
+    ):
+        missing.append("sleep_hrv")
+    if not (hrv.get("rhr_metric") == "sleep_rhr" and _reading(hrv.get("rhr_bpm")) and hrv["rhr_bpm"] > 0):
+        missing.append("sleep_rhr")
+    if vitals.get("status") != "AVAILABLE" or not _reading(vitals.get("skin_temperature_delta_c")):
+        missing.append("skin_temperature_delta_c")
+    return missing
+
+
 def stored_profile_is_usable(daily: dict, day: date, period: ReportPeriod) -> bool:
     """Check whether saved observations can support this period's report."""
     if daily.get("date") != day.isoformat():
         return False
-    history = training_history(daily)
     if period == "morning":
-        # Full reports need verified history; facts-only admits the narrower gate.
-        return sleep_is_complete(daily) and (
-            (isinstance(history, dict) and history.get("prior_7d_verified") is True)
-            or morning_facts_only_reason(daily) is not None
-        )
+        return not missing_morning_signals(daily)
+    history = training_history(daily)
     if not isinstance(history, dict):
         return False
     if history.get("status") in {"COMPLETE", "PARTIAL"}:
@@ -371,7 +385,15 @@ def prepare_delivery(
             "sync_degraded": sync_degraded,
             "sync_status": sync_status,
         }
-    if not stored_profile_is_usable(daily, current_date, period):
+    if period == "morning" and test_delivery:
+        # Isolated previews can exercise the limited projection.
+        history = training_history(daily)
+        usable = bool(history and history.get("prior_7d_verified") is True) or morning_facts_only_reason(daily) is not None
+    else:
+        usable = stored_profile_is_usable(daily, current_date, period)
+        if period == "morning":
+            usable = usable and not sync_degraded and sync_status in {None, "synced", "succeeded"}
+    if not usable:
         return {
             "status": "deferred",
             "period": period,
@@ -381,7 +403,7 @@ def prepare_delivery(
             "sync_status": sync_status,
         }
 
-    facts_only_reason = morning_facts_only_reason(daily) if period == "morning" else None
+    facts_only_reason = morning_facts_only_reason(daily) if period == "morning" and test_delivery else None
     facts_only = facts_only_reason is not None
     payload = deepcopy(daily) if sync_degraded or retrospective or facts_only else daily
     if sync_degraded or retrospective or facts_only:
@@ -422,13 +444,12 @@ def _prepare_scheduled_delivery(
     now = _as_aware(as_of, timezone).astimezone(UTC)
     scheduled = datetime.fromisoformat(window["scheduled_for"].replace("Z", "+00:00"))
     deadline = datetime.fromisoformat(window["deadline_at"].replace("Z", "+00:00"))
-    fallback = datetime.fromisoformat(window["partial_fallback_after"].replace("Z", "+00:00"))
-    late_after = datetime.fromisoformat(window["late_after"].replace("Z", "+00:00"))
+    late_after = datetime.fromisoformat(window["late_after"]) if window["late_after"] else None
     context = daily.get("report_context") or {}
     metadata = {
         **window, "as_of": context.get("as_of"),
         "delivered_as_of": now.isoformat().replace("+00:00", "Z"),
-        "late": now >= late_after,
+        "late": late_after is not None and now >= late_after,
         "delay_seconds": max(0, (now - scheduled).total_seconds()),
     }
     result = {"period": period, "date": target.isoformat(), "delivery_metadata": metadata}
@@ -443,16 +464,16 @@ def _prepare_scheduled_delivery(
     if daily.get("date") != target.isoformat():
         return {**result, "status": "deferred", "reason": "stale_report_date", "report_date": daily.get("date")}
     missing = []
-    history = training_history(daily)
     if period == "morning":
-        if not sleep_is_complete(daily):
-            missing.append("sleep_complete")
-        if not history or history.get("prior_7d_verified") is not True:
-            missing.append("prior_7d_training_history")
-        if "sleep_complete" in missing and now < fallback:
+        missing = missing_morning_signals(daily)
+        if sync_degraded or sync_status not in {None, "succeeded", "synced"}:
+            missing.append("sync_complete")
+        if missing:
             metadata["missing_signals"] = missing
-            return {**result, "status": "deferred", "reason": "sleep_incomplete"}
+            reason = "sleep_incomplete" if "sleep_complete" in missing else "stored_data_incomplete"
+            return {**result, "status": "deferred", "reason": reason}
     else:
+        history = training_history(daily)
         if not has_same_day_facts(daily):
             missing.append("same_day_facts")
         if not history or not (
@@ -464,9 +485,7 @@ def _prepare_scheduled_delivery(
         return {**result, "status": "deferred", "reason": "stored_data_incomplete"}
     late = metadata["late"]
     facts_only = bool(missing or sync_degraded or late)
-    if period == "morning" and "sleep_complete" in missing:
-        reason = "sleep_unconfirmed" if sleep_is_unconfirmed(daily) else "sleep_incomplete"
-    elif late:
+    if late:
         reason = "late_report"
     elif missing:
         reason = missing[0]

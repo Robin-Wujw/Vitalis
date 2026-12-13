@@ -1,15 +1,14 @@
-"""Require a fresh device upload before treating a provisional wake as settled.
+"""Two conservative paths for confirming a provisional wake after an hour.
 
-Heart rate continues during sleep. Neither a usual-length night nor half an
-hour of later heart rate proves that a partial sleep has finished. The same
-successful band response must contain the sleep and device data reaching an
-hour beyond its wake time. Re-reading an unchanged cloud upload is insufficient.
+The normal path requires a full hour of same-response device data. A delayed
+upload can instead be corroborated by stable sleep reads, an aligned exit from
+bed and a complete, contemporaneous account-level readiness revision.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from statistics import median
 
 MIN_MAIN_SLEEP_MINUTES = 180
@@ -48,4 +47,20 @@ def main_sleep_finished(
     return (
         recorded_after_wake_minutes is not None
         and recorded_after_wake_minutes >= SETTLED_WAKE_MINUTES
+    )
+
+
+def corroborates_wake(
+    *, wake: datetime, checked: datetime, observed: datetime, stable_since: datetime,
+    out_of_bed: datetime, revision: datetime, duration: float, usual: float | None,
+) -> bool:
+    """Conservative operating thresholds, not a clinical determination of waking."""
+    wake = wake.astimezone(timezone.utc)
+    return (
+        usual is not None and duration >= max(MIN_MAIN_SLEEP_MINUTES, 0.8 * usual)
+        and checked >= wake + timedelta(minutes=SETTLED_WAKE_MINUTES)
+        and wake <= stable_since <= checked - timedelta(minutes=15)
+        and wake <= out_of_bed <= wake + timedelta(minutes=30)
+        and out_of_bed <= observed <= checked
+        and abs(revision - wake) <= timedelta(minutes=10)
     )

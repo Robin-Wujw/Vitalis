@@ -28,6 +28,23 @@ NOW = datetime(2026, 8, 30, 12, tzinfo=timezone.utc)
 WINDOW = FetchWindow.local_dates(date(2026, 8, 1), date(2026, 8, 1))
 
 
+def test_new_sync_services_use_the_current_database_factory(monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+
+    from vitalis.adapters.persistence import database
+    from vitalis.adapters.zepp.sync_coordinator import ZeppSyncJobAdapter
+
+    original = database.SessionLocal
+    with monkeypatch.context() as scope:
+        isolated = sessionmaker()
+        scope.setattr(database, "SessionLocal", isolated)
+        assert ZeppSyncCoordinator().session_factory is isolated
+        assert ZeppSyncJobAdapter(lambda _: None)._session_factory is isolated
+        assert ZeppSyncCoordinator(session_factory=original).session_factory is original
+    assert ZeppSyncCoordinator().session_factory is original
+    assert ZeppSyncJobAdapter(lambda _: None)._session_factory is original
+
+
 class HeartConnector:
     def __init__(self, pages=None, error=None):
         self.pages = list(pages or [])

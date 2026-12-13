@@ -51,7 +51,7 @@ from vitalis.adapters.persistence.source_journal import (
     stage_dense_archive, stage_sync_record, sync_journal_context,
 )
 from vitalis.time import local_day
-from vitalis.adapters.persistence.database import SessionLocal
+from vitalis.adapters.persistence import database
 from vitalis.adapters.persistence import models as orm
 from vitalis.application.ports import SyncJobCommand, SyncJobCreated
 from vitalis.application.sync_jobs import (
@@ -205,7 +205,7 @@ class ZeppSyncCoordinator:
     ):
         self.connector = connector
         self.connector_factory = connector_factory
-        self.session_factory = session_factory or SessionLocal
+        self.session_factory = session_factory or database.SessionLocal
         selected_clock = wall_clock or clock
         if selected_clock is not None and not callable(selected_clock) and hasattr(selected_clock, "now"):
             selected_clock = selected_clock.now
@@ -2025,7 +2025,7 @@ class ZeppSyncJobAdapter:
         coordinator_factory: Callable[[Any], ZeppSyncCoordinator] | None = None,
     ) -> None:
         self._connector_factory = connector_factory
-        self._session_factory = session_factory or SessionLocal
+        self._session_factory = session_factory or database.SessionLocal
         self._coordinator_factory = coordinator_factory
 
     def _connector(self, source: str) -> Any:

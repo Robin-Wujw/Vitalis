@@ -55,6 +55,7 @@ def overnight_change(raw: RawDailyProfile, today: dict, *, unusual_hrv: bool, di
         return {**result, "state": "NO_RECENT_ALERT"}
 
     closer, farther, crossed, newly_adverse = [], [], [], []
+    comparisons = []
     for name in _LABELS:
         if name not in evidence:
             continue
@@ -64,6 +65,9 @@ def overnight_change(raw: RawDailyProfile, today: dict, *, unusual_hrv: bool, di
         sign = 1 if item["adverse"] == "above" else -1
         if sign * previous < _RANGE_Z <= sign * current:
             newly_adverse.append(_LABELS[name] + ("偏高" if sign == 1 else "偏低"))
+            # Crossing this threshold does not establish when a decline began.
+            label = "HRV " if name == "hrv" else _LABELS[name]
+            comparisons.append(label + ("比前一晚更高" if sign == 1 else "比前一晚更低"))
         elif name in relevant and sign * current <= -_RANGE_Z and sign * previous > 0:
             crossed.append(_LABELS[name])
         elif delta >= _CHANGE_Z and name in relevant:
@@ -88,8 +92,8 @@ def overnight_change(raw: RawDailyProfile, today: dict, *, unusual_hrv: bool, di
         state, message = "MIXED", "、".join(crossed) + "从一侧偏离转向另一侧，暂时无法判断变化"
     elif newly_adverse:
         state = "MIXED" if closer else "WORSENING"
-        message = ("夜间指标变化不一致，" + "、".join(closer) + "更接近平时，但" if closer else "与前一晚相比，")
-        message += "昨夜新出现" + "、".join(newly_adverse)
+        message = "、".join(closer) + "更接近平时。" if closer else ""
+        message += "，".join(comparisons)
     elif closer and farther:
         state, message = "MIXED", "夜间指标变化不一致，" + "、".join(closer) + "更接近平时，" + "、".join(farther) + "偏离加大"
     elif farther:

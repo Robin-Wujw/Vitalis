@@ -39,6 +39,8 @@ def _night_rows(course: dict, hrv: dict, qualified_hrv: bool) -> tuple[list[str]
         else:
             value = number(current)
             reference = f"平时 {number(item['baseline'])}（{item['reference_days']} 晚）"
+            if course.get("newly_adverse"):
+                reference = f"前一晚 {number(previous)} {display_unit} · {reference}"
         rows.append(f"{label}｜{value} {display_unit}｜{reference}")
         shown.add(key)
     return rows, shown

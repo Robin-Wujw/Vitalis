@@ -52,7 +52,16 @@ def test_a_new_adverse_metric_prevents_claiming_overall_improvement(previous):
     raw = nights(MILD, HIGH, HIGH)
     raw.series["sleep_hrv"][1] = replace(raw.series["sleep_hrv"][1], value=previous)
     raw.series["sleep_hrv"][0] = replace(raw.series["sleep_hrv"][0], value=46)
-    assert run(raw).features.recovery.overnight_change["state"] == "MIXED"
+    report = run(raw)
+    change = report.features.recovery.overnight_change
+    assert change["state"] == "MIXED"
+    assert "HRV 比前一晚更低" in change["summary"]
+    assert "新出现" not in change["summary"]
+    for model in (report, EveningBriefingEngine().build(report)):
+        for fmt in ("markdown", "html"):
+            text = render_report(model, fmt).content
+            assert "HRV 比前一晚更低" in text
+            assert f"前一晚 {previous} 毫秒" in text
 
 
 def test_missing_yesterday_cannot_hide_a_low_hrv_today():

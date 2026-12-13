@@ -1,7 +1,6 @@
 """Pure Zepp detail classifications and the storage gate for unknown payloads."""
 
 from datetime import date, datetime, timezone
-from types import SimpleNamespace
 
 import pytest
 
@@ -85,8 +84,8 @@ class _Repository:
     def __init__(self):
         self.saved = []
 
-    def workout(self, _user_id, _workout_id, *, source):
-        return SimpleNamespace(data={"training_family": "strength"})
+    def workout_summary_data(self, _user_id, _workout_id, *, source):
+        return {"training_family": "strength"}
 
     def save_workout_detail(self, user_id, workout_id, detail, **kwargs):
         self.saved.append((user_id, workout_id, detail, kwargs))

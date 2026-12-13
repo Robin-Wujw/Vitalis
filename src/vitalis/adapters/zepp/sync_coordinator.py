@@ -1052,26 +1052,20 @@ class ZeppSyncCoordinator:
             return specs
 
         detail_window = FetchWindow(chunk["window_start"], chunk["window_end"])
-        strength_only = False
-        refresh_after = None
-        if attempt.get("trigger") == "manual" and (
-            attempt.get("options", {}).get("detail_backfill") is True
-            or attempt.get("options", {}).get("workout_only") is True
-        ):
-            # Explicit manual backfills use the requested window, still capped
-            # at MAX_DETAIL_CHUNKS per attempt.
-            refresh_after = attempt.get("created_at")
-        elif attempt.get("trigger") in {"manual", "morning", "evening"}:
-            # The daily health request stays at 1/2 days.  Only the bounded
-            # detail refresh looks back 28 days, so old app detail caches are
-            # refreshed without expanding every vendor request.  Manual is the
-            # real /health/sync entry point used by the Hermes CLI; it must not
-            # be relabeled as a scheduled trigger because that would deliver a
-            # duplicate report from the terminal callback.
-            end_day = date.fromisoformat(detail_window.end_day())
+        trigger = attempt.get("trigger")
+        options = attempt.get("options", {})
+        explicit_window = options.get("detail_backfill") or options.get("workout_only")
+        # Report syncs check their own local days. Leave older detail refresh
+        # to the nightly run and ordinary manual sync, still capped per attempt.
+        if trigger == "nightly" or (trigger == "manual" and not explicit_window):
+            zone = attempt.get("timezone")
+            end_day = date.fromisoformat(detail_window.end_day(zone))
             start_day = end_day - timedelta(days=DETAIL_REFRESH_DAYS - 1)
-            detail_window = FetchWindow.local_dates(start_day, end_day)
-            refresh_after = attempt.get("created_at")
+            detail_window = FetchWindow.local_dates(start_day, end_day, zone)
+        refresh_after = (
+            attempt.get("created_at")
+            if trigger in {"manual", "nightly", "morning", "evening"} else None
+        )
 
         known_workout_ids = {
             partition.split(":", 1)[1]
@@ -1085,7 +1079,7 @@ class ZeppSyncCoordinator:
             limit=remaining,
             source="zepp",
             refresh_after=refresh_after,
-            strength_only=strength_only,
+            strength_only=False,
             exclude_workout_ids=known_workout_ids,
         )
         for workout in pending:
@@ -1162,10 +1156,28 @@ class ZeppSyncCoordinator:
             ))
         return specs
 
+    def _finish_chunk(
+        self, repo: HealthRepository, claim: _ClaimedChunk, status: str, **values: Any,
+    ) -> None:
+        """Fence the last write, including time waiting for the database itself."""
+        lease = claim.lease
+        # A heartbeat may have renewed both leases while we fetched or parsed.
+        # Read their persisted limits before finalize clears the child expiry.
+        limits = repo.db.execute(select(
+            orm.SyncAttempt.lease_expires_at, orm.SyncChunk.lease_expires_at,
+        ).join(orm.SyncChunk, orm.SyncChunk.attempt_id == orm.SyncAttempt.id).where(
+            orm.SyncChunk.id == lease.entity_id,
+        )).one_or_none()
+        if limits is None or None in limits or not repo.finalize_chunk(
+            lease.entity_id, lease.token, lease.epoch, status, now=self.wall_clock(), **values,
+        ):
+            raise StaleSyncLease("chunk no longer owned at publication")
+        if self._naive(self.wall_clock()) >= min(limits):
+            raise StaleSyncLease("lease expired while publishing chunk")
+
     def _finalize_success(self, attempt: dict[str, Any], claim: _ClaimedChunk, result: _ChunkResult, connector: Any) -> bool:
         chunk = claim.chunk
-        now = self.wall_clock()
-        fetched_at = result.fetched_at or now
+        fetched_at = result.fetched_at or self.wall_clock()
         user = User(id=attempt["user_id"])
         report: StreamReport | None = None
         dense_written = 0
@@ -1178,9 +1190,10 @@ class ZeppSyncCoordinator:
                     db.info["active_source_record_id"] = journal.id
                 dense_written = repo.save_dense_data_files(decoded.files) + repo.save_metric_samples(decoded.samples)
                 stages = {**chunk["stages"], "fetch_status": "success", "parse_status": "success", "write_status": "success"}
-                if not repo.finalize_chunk(claim.lease.entity_id, claim.lease.token, claim.lease.epoch, "succeeded", now=now, stages=stages, raw_records=result.raw_records, records_written=dense_written):
-                    raise StaleSyncLease("dense archive chunk lease expired before finalize")
+                now = self.wall_clock()
                 repo.save_sync_stream_state(attempt["user_id"], chunk["health_stream"] or "heart_rate/dense_archive", fetch_status="success", parse_status="success", write_status="success", fetched_at=fetched_at, parsed_at=now, written_at=now, raw_records=result.raw_records, records_written=dense_written, attempt_id=attempt["id"])
+                self._finish_chunk(repo, claim, "succeeded", stages=stages,
+                                   raw_records=result.raw_records, records_written=dense_written)
             return True
         if result.record is not None and chunk["stream"] == "devices":
             devices = ZeppParser().parse_devices(result.record.raw.payload)
@@ -1206,18 +1219,15 @@ class ZeppSyncCoordinator:
                     **chunk["stages"], "fetch_status": "success",
                     "parse_status": "success", "write_status": "success",
                 }
-                if not repo.finalize_chunk(
-                    claim.lease.entity_id, claim.lease.token, claim.lease.epoch,
-                    "succeeded", now=now, stages=stages, raw_records=1,
-                    records_written=len(devices),
-                ):
-                    raise StaleSyncLease("device chunk lease expired before finalize")
+                now = self.wall_clock()
                 repo.save_sync_stream_state(
                     attempt["user_id"], "devices", fetch_status="success",
                     parse_status="success", write_status="success", fetched_at=fetched_at,
                     parsed_at=now, written_at=now, raw_records=1,
                     records_written=len(devices), attempt_id=attempt["id"],
                 )
+                self._finish_chunk(repo, claim, "succeeded", stages=stages, raw_records=1,
+                                   records_written=len(devices))
             return True
         if result.record is not None:
             manager = SyncManager(
@@ -1315,25 +1325,11 @@ class ZeppSyncCoordinator:
                     chunk["allow_unavailable"] or optional_detail_limit
                 ):
                     final_status = "failed"
-                if chunk["stream"] == "sleep":
-                    # Order sleep evidence by the actual write, including time
-                    # spent waiting for its transaction or parsing the response.
-                    now = self.wall_clock()
-                ok = repo.finalize_chunk(
-                    claim.lease.entity_id, claim.lease.token, claim.lease.epoch,
-                    final_status, now=now, stages=stage_status,
-                    raw_records=max(result.raw_records, report.raw_records),
-                    records_written=report.records_written,
-                    error_kind=error_kind, error=error,
-                    optional_detail_limit=optional_detail_limit,
-                )
-                if not ok:
-                    raise StaleSyncLease("chunk lease expired before finalize")
                 repo.save_sync_stream_state(
                     attempt["user_id"], chunk["health_stream"] or chunk["stream"],
                     fetch_status=fetch_status,
                     parse_status=stage_status["parse_status"], write_status=stage_status["write_status"],
-                    fetched_at=report.fetched_at or now, parsed_at=report.parsed_at, written_at=report.written_at,
+                    fetched_at=report.fetched_at or fetched_at, parsed_at=report.parsed_at, written_at=report.written_at,
                     raw_records=max(result.raw_records, report.raw_records), records_written=report.records_written,
                     error_kind=error_kind, message=error, attempt_id=attempt["id"],
                 )
@@ -1349,6 +1345,13 @@ class ZeppSyncCoordinator:
                 if final_status == "succeeded":
                     for spec in self._dynamic_specs(repo, attempt, chunk, result) + self._archive_spec(repo, attempt, chunk, result):
                         repo._ensure_sync_chunks(repo.sync_attempt(attempt["id"]), [spec])
+                self._finish_chunk(
+                    repo, claim, final_status, stages=stage_status,
+                    raw_records=max(result.raw_records, report.raw_records),
+                    records_written=report.records_written,
+                    error_kind=error_kind, error=error,
+                    optional_detail_limit=optional_detail_limit,
+                )
                 return True
         return False
 
@@ -1411,11 +1414,13 @@ class ZeppSyncCoordinator:
                 attempt["id"], attempt_token, attempt_epoch, claim
             ):
                 control.check()
+                started = time.perf_counter()
                 result = self._fetch_chunk(
                     claim.chunk, control, connector,
                     attempt.get("timezone") or "UTC",
                 )
                 result.fetched_at = self.wall_clock()
+                fetched = time.perf_counter()
                 control.check()
                 if claim.chunk["stream"] == "dense_archive" and result.archive is not None:
                     # Fetching is outside a transaction; decoding is also completed before write commit.
@@ -1442,8 +1447,18 @@ class ZeppSyncCoordinator:
                         sample.user_id = attempt["user_id"]
                     for item in result.decoded.files:
                         item.user_id = attempt["user_id"]
-                if not self._finalize_success(attempt, claim, result, connector):
-                    return "stale"
+                decoded = time.perf_counter()
+                try:
+                    if not self._finalize_success(attempt, claim, result, connector):
+                        return "stale"
+                finally:
+                    done = time.perf_counter()
+                    if done - started >= 1:
+                        log.info(
+                            "sync chunk stream=%s fetch_ms=%.0f decode_ms=%.0f publish_ms=%.0f",
+                            claim.chunk["stream"], (fetched - started) * 1000,
+                            (decoded - fetched) * 1000, (done - decoded) * 1000,
+                        )
             return "succeeded"
         except Exception as exc:
             if isinstance(exc, StaleSyncLease):

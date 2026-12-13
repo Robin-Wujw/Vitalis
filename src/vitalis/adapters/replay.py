@@ -281,15 +281,6 @@ def _project(db, dataset, manifest, target_ids, parser_version):
                     raise ReplayError("source replay stream is unsupported")
             if report.status == "failed":
                 raise ReplayError("source replay parsing failed") from None
-            # Restore the original acquisition time on workout detail facts. The
-            # existing parser writer defaults to now for live synchronization.
-            if row.stream == "workout_detail":
-                workout_id = row.record_id.split(":", 2)[1]
-                workout = repo.workout(dataset.user_id, workout_id, source="zepp")
-                if workout is not None and workout.detail is not None:
-                    detail = dict(workout.detail)
-                    detail["fetched_at"] = _timestamp(row.fetched_at).isoformat().replace("+00:00", "Z")
-                    workout.detail = detail
             written += report.records_written
             partial += int(row.incomplete)
             unrecognized += int(report.parse_status == "unrecognized")

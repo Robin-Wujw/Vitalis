@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
+import logging
 import threading
 import time
 from dataclasses import dataclass, field
@@ -24,8 +26,11 @@ from vitalis.adapters.zepp.fetcher import (
 from vitalis.adapters.zepp.parser import WorkoutDetailLimitError, ZeppParser
 from vitalis.adapters.zepp.streams import RAW_ONLY_WELLNESS
 from vitalis.adapters.zepp.parsers.workout_detail import ParseContext, ParseResult, parse_workout_detail
+from vitalis.adapters.zepp.workout_streaming import SampleSpool, SpoolPayload
 from vitalis.domain import (
+    DailyMetric,
     DenseDataFile,
+    MetricSample,
     NormalizedDaily,
     User,
 )
@@ -33,6 +38,7 @@ from vitalis.adapters.persistence import HealthRepository
 from vitalis.time import local_day
 
 
+log = logging.getLogger("vitalis.sync")
 _user_sync_locks_guard = threading.Lock()
 _user_sync_locks: dict[str, threading.Lock] = {}
 WORKOUT_DETAIL_BATCH_SIZE = 4
@@ -64,6 +70,17 @@ class StreamReport:
     diagnostics: list["StreamReport"] = field(default_factory=list)
     sleep_dates: list[str] = field(default_factory=list)
     heart_rate_seen_until: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class _PreparedRecord:
+    detail_result: ParseResult | None = None
+    raw_only: bool = False
+    context: ParseContext | None = None
+    spool: SampleSpool | None = None
+    digest: tuple[str, int] | None = None
+    metrics: list[DailyMetric] = field(default_factory=list)
+    samples: list[MetricSample] = field(default_factory=list)
 
 
 @dataclass
@@ -520,6 +537,37 @@ class SyncManager:
             )
         return aggregate
 
+    def _prepare_record(
+        self, record: FetchedRecord, repo: HealthRepository, user: User, resources: ExitStack,
+    ) -> _PreparedRecord:
+        """Prepare independent high-volume inputs without writing to the health DB."""
+        prepared = _PreparedRecord()
+        raw = record.raw
+        parser = ZeppParser()
+        if raw.stream == "workout_detail":
+            workout_id, prepared.context = self._workout_detail_inputs(record, repo, user)
+            prepared.detail_result = parse_workout_detail(raw.payload, prepared.context)
+            if isinstance(raw.payload, SpoolPayload) and prepared.detail_result.detail is not None:
+                from vitalis.adapters.persistence.workout_detail_writer import staged_sample_digest
+
+                prepared.spool = resources.enter_context(SampleSpool())
+                for sample in prepared.detail_result.detail.samples:
+                    prepared.spool.add(sample)
+                prepared.digest = staged_sample_digest(prepared.spool, workout_id)
+        elif raw.stream == "heart_rate":
+            prepared.samples = parser.parse_heart_rate_samples(raw.payload)
+        elif raw.stream == "hrv":
+            prepared.samples = parser.parse_hrv_samples(raw.payload, "hrv_sdnn")
+        elif raw.stream == "wellness":
+            parts = raw.source_key.split(":")
+            if len(parts) > 1 and parts[1] in RAW_ONLY_WELLNESS and parser._items(raw.payload):
+                prepared.raw_only = True
+                return prepared
+            prepared.metrics, prepared.samples = parser.parse_wellness(
+                raw.payload, raw.source_key, timezone_name=getattr(self.fetcher, "timezone_name", None),
+            )
+        return prepared
+
     def _persist_record(
         self, record: FetchedRecord, repo: HealthRepository | None, user: User,
         *, fetched_at: datetime | None = None,
@@ -533,63 +581,78 @@ class SyncManager:
             diagnostic_stream=self._diagnostic_stream(record),
             fetched_at=fetched_at or datetime.now(timezone.utc),
         )
-        if repo is None:
-            cleanup = getattr(record.raw.payload, "cleanup", None)
-            if callable(cleanup):
-                cleanup()
-            return report
         from vitalis.adapters.persistence.source_journal import (
             stage_spooled_sync_record,
             stage_sync_record,
         )
-        from vitalis.adapters.zepp.workout_streaming import SpoolPayload
 
-        try:
-            journal = (
-                stage_spooled_sync_record(repo, user, record, self.fetcher, fetched_at=report.fetched_at)
-                if isinstance(record.raw.payload, SpoolPayload)
-                else stage_sync_record(repo, user, record, self.fetcher, fetched_at=report.fetched_at)
-            )
-        except Exception:
+        with ExitStack() as resources:
             cleanup = getattr(record.raw.payload, "cleanup", None)
             if callable(cleanup):
-                cleanup()
-            raise
+                resources.callback(cleanup)
+            if repo is None:
+                return report
+
+            # Keep the original response even when the parser refuses it.
+            # Database failures must still abort the entire chunk.
+            started = time.perf_counter()
+            parse_error = None
+            try:
+                prepared = self._prepare_record(record, repo, user, resources)
+            except SQLAlchemyError:
+                raise
+            except Exception as exc:
+                prepared = _PreparedRecord()
+                parse_error = exc
+            ready = time.perf_counter()
+            stage = stage_spooled_sync_record if isinstance(record.raw.payload, SpoolPayload) else stage_sync_record
+            journal = stage(repo, user, record, self.fetcher, fetched_at=report.fetched_at)
+            staged = time.perf_counter()
+            result = self._publish_record(record, repo, user, report, journal, prepared, parse_error)
+            done = time.perf_counter()
+            if done - started >= 1:
+                log.info(
+                    "sync response stream=%s prepare_ms=%.0f journal_ms=%.0f apply_ms=%.0f",
+                    record.raw.stream, (ready - started) * 1000, (staged - ready) * 1000, (done - staged) * 1000,
+                )
+            return result
+
+    def _publish_record(
+        self, record: FetchedRecord, repo: HealthRepository, user: User,
+        report: StreamReport, journal, prepared: _PreparedRecord, parse_error: Exception | None,
+    ) -> StreamReport:
         journal_context = getattr(getattr(repo, "db", None), "info", {})
         had_source_record = "active_source_record_id" in journal_context
         previous_source_record = journal_context.get("active_source_record_id")
         if journal is not None:
             journal_context["active_source_record_id"] = journal.id
         try:
-            detail_result: ParseResult | None = None
-            parts = record.raw.source_key.split(":")
+            if parse_error is not None:
+                raise parse_error
+            detail_result = prepared.detail_result
             if record.raw.stream == "raw_request":
                 report.parse_status = "retained_raw"
                 report.write_status = "success"
                 report.capability = "unverified"
                 report.parsed_at = report.written_at = datetime.now(timezone.utc)
                 return report
-            if record.raw.stream == "wellness" and len(parts) > 1 and parts[1] in RAW_ONLY_WELLNESS and ZeppParser._items(record.raw.payload):
+            if prepared.raw_only:
                 report.parse_status = "retained_raw"
                 report.write_status = "not_run"
                 report.capability = "unverified"
                 report.parsed_at = datetime.now(timezone.utc)
                 return report
-            if record.raw.stream == "workout_detail":
-                _, context = self._workout_detail_inputs(record, repo, user)
-                detail_result = parse_workout_detail(record.raw.payload, context)
-                if detail_result.status == "unrecognized":
-                    report.status = "unverified"
-                    report.capability = "unverified"
-                    report.parsed_at = datetime.now(timezone.utc)
-                    report.parse_status = "unrecognized"
-                    report.write_status = "not_run"
-                    report.error_kind = "unrecognized_payload"
-                    report.message = "训练明细响应无法识别"
-                    return report
-
+            if detail_result is not None and detail_result.status == "unrecognized":
+                report.status = "unverified"
+                report.capability = "unverified"
+                report.parsed_at = datetime.now(timezone.utc)
+                report.parse_status = "unrecognized"
+                report.write_status = "not_run"
+                report.error_kind = "unrecognized_payload"
+                report.message = "训练明细响应无法识别"
+                return report
             result = self._write_stream_result(
-                record, repo, user, detail_result=detail_result,
+                record, repo, user, prepared=prepared, fetched_at=report.fetched_at,
                 sleep_dates=report.sleep_dates,
                 heart_rate_seen_until=report.heart_rate_seen_until,
             )
@@ -672,9 +735,6 @@ class SyncManager:
                 journal_context["active_source_record_id"] = previous_source_record
             else:
                 journal_context.pop("active_source_record_id", None)
-            cleanup = getattr(record.raw.payload, "cleanup", None)
-            if callable(cleanup):
-                cleanup()
         return report
 
     @staticmethod
@@ -747,8 +807,7 @@ class SyncManager:
     ) -> tuple[str, ParseContext]:
         parts = record.raw.source_key.split(":", 2)
         workout_id = parts[1] if len(parts) >= 2 else ""
-        workout = repo.workout(user.id, workout_id, source="zepp") if workout_id else None
-        data = workout.data if workout and isinstance(workout.data, dict) else {}
+        data = repo.workout_summary_data(user.id, workout_id, source="zepp") if workout_id else {}
         return workout_id, ParseContext(
             summary_end=ZeppParser._parse_datetime_value(data.get("ended_at")),
             training_family=data.get("training_family"),
@@ -819,11 +878,17 @@ class SyncManager:
 
     def _write_stream_result(
         self, record: FetchedRecord, repo: HealthRepository, user: User,
-        *, detail_result: ParseResult | None = None,
+        *, prepared: _PreparedRecord | None = None, fetched_at: datetime | None = None,
         sleep_dates: list[str] | None = None,
         heart_rate_seen_until: dict[str, str] | None = None,
     ) -> _StreamWriteResult:
         """Write one response and retain its counts and sleep confirmation evidence."""
+        if prepared is None:
+            with ExitStack() as resources:
+                return self._write_stream_result(
+                    record, repo, user, prepared=self._prepare_record(record, repo, user, resources), fetched_at=fetched_at,
+                    sleep_dates=sleep_dates, heart_rate_seen_until=heart_rate_seen_until,
+                )
         stream = record.raw.stream
         payload = record.raw.payload
         parser = ZeppParser()
@@ -915,41 +980,33 @@ class SyncManager:
 
         elif stream == "workout_detail":
             workout_id, context = self._workout_detail_inputs(record, repo, user)
-            result = detail_result or parse_workout_detail(payload, context)
+            if context != prepared.context:
+                raise ValueError("workout summary changed during detail preparation")
+            result = prepared.detail_result
+            assert result is not None
             if result.status == "unrecognized" or result.detail is None:
                 return _StreamWriteResult(0, 0)
             detail = result.detail
             parsed = int(bool(workout_id))
-            from vitalis.adapters.zepp.workout_streaming import SpoolPayload
-            if isinstance(payload, SpoolPayload):
-                from vitalis.adapters.persistence.workout_detail_writer import (
-                    write_streamed_workout_detail,
-                )
-                from vitalis.adapters.zepp.workout_streaming import SampleSpool
+            if prepared.spool is not None:
+                from vitalis.adapters.persistence.workout_detail_writer import write_streamed_workout_detail
 
-                with SampleSpool() as sample_spool:
-                    for sample in detail.samples:
-                        sample_spool.add(sample)
-                    written, parsed_samples = write_streamed_workout_detail(
-                        repo,
-                        user.id,
-                        workout_id,
-                        detail.model_dump(mode="json", exclude={"samples"}),
-                        sample_spool,
-                        source="zepp",
-                    )
-                    parsed = int(bool(workout_id))
+                written, _ = write_streamed_workout_detail(
+                    repo, user.id, workout_id,
+                    detail.model_dump(mode="json", exclude={"samples"}),
+                    prepared.spool, source="zepp", fetched_at=fetched_at, staged_digest=prepared.digest,
+                )
             else:
                 written = int(bool(workout_id) and repo.save_workout_detail(
                     user.id,
                     workout_id,
                     detail.model_dump(mode="json", exclude={"samples"}),
                     samples=detail.samples,
-                    source="zepp",
+                    source="zepp", fetched_at=fetched_at,
                 ))
 
-        elif stream == "heart_rate":
-            samples = parser.parse_heart_rate_samples(payload)
+        elif stream in {"heart_rate", "hrv"}:
+            samples = prepared.samples
             parsed = len(samples)
             for sample in samples:
                 sample.user_id = user.id
@@ -983,16 +1040,8 @@ class SyncManager:
                 written += repo.save_daily_metrics(readiness_metrics)
                 written += repo.save_metric_samples(readiness_samples)
 
-        elif stream == "hrv":
-            hrv_samples = parser.parse_hrv_samples(payload, "hrv_sdnn")
-            parsed = len(hrv_samples)
-            for sample in hrv_samples:
-                sample.user_id = user.id
-            written += repo.save_metric_samples(hrv_samples)
-
         elif stream == "wellness":
-            metrics, samples = parser.parse_wellness(payload, record.raw.source_key,
-                timezone_name=getattr(self.fetcher, "timezone_name", None))
+            metrics, samples = prepared.metrics, prepared.samples
             if record.raw.source_key.startswith("wellness:all_day_stress:"):
                 metrics = [
                     metric for metric in metrics

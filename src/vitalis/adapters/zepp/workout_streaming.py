@@ -254,25 +254,26 @@ class SampleSpool:
         )
         self.total += 1
         self.counts[sample.metric] = self.counts.get(sample.metric, 0) + 1
-        if self.total % 256 == 0:
-            self.db.commit()
 
     def iter_samples(self, workout_id: str) -> Iterator[Any]:
         if self._closed:
             raise RuntimeError("sample spool is closed")
         from vitalis.domain import WorkoutMetricSample
 
+        # This private scratch database has no concurrent readers. Finish
+        # staging once instead of forcing a disk sync every 256 samples.
         self.db.commit()
         rows = self.db.execute(
             "SELECT timestamp, metric, value, unit, source_scope, device_id "
             "FROM samples ORDER BY timestamp, metric, source_scope, "
             "device_id, sample_order"
         )
-        ordinals: dict[tuple[str, str, str, str], int] = {}
+        previous = None
+        ordinal = 0
         for timestamp, metric, value, unit, scope, device_id in rows:
             key = (timestamp, metric, scope, device_id)
-            ordinal = ordinals.get(key, 0)
-            ordinals[key] = ordinal + 1
+            ordinal = ordinal + 1 if key == previous else 0
+            previous = key
             yield WorkoutMetricSample(
                 workout_id=workout_id,
                 timestamp=datetime.fromisoformat(timestamp),

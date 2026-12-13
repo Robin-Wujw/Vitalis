@@ -76,7 +76,7 @@ def wake(tmp_path, monkeypatch):
     engine.dispose()
 
 
-def add_sleep_read(db, attempt_id: str, at: datetime) -> None:
+def add_sleep_read(db, attempt_id: str, at: datetime, *, legacy=False) -> None:
     """The dispatcher's successful read of the day's band summary for one attempt."""
     start = datetime(DAY.year, DAY.month, DAY.day, tzinfo=ZONE).astimezone(timezone.utc)
     data_until = db.scalar(select(func.max(MetricSample.timestamp)).where(
@@ -84,6 +84,14 @@ def add_sleep_read(db, attempt_id: str, at: datetime) -> None:
         MetricSample.timestamp >= start.replace(tzinfo=None),
         MetricSample.timestamp <= at.replace(tzinfo=None),
     ))
+    stages = {"sleep_dates": [DAY.isoformat()], "heart_rate_seen_until": {
+        DAY.isoformat(): data_until.replace(tzinfo=timezone.utc).isoformat(),
+    } if data_until else {}}
+    sleep = db.scalar(select(SleepRecord.data).where(SleepRecord.user_id == "owner", SleepRecord.date == DAY))
+    if not legacy and sleep and sleep.get("source_scope") == "user_fused":
+        stages["main_sleep_by_day"] = {DAY.isoformat(): {
+            key: sleep.get(key) for key in ("sleep_duration", "wake_time", "out_of_bed_at")
+        }}
     db.add(SyncChunk(
         attempt_id=attempt_id, stable_key=f"sleep:{attempt_id}", stream="sleep",
         health_stream="sleep", status="succeeded",
@@ -92,9 +100,7 @@ def add_sleep_read(db, attempt_id: str, at: datetime) -> None:
         started_at=at.astimezone(timezone.utc).replace(tzinfo=None),
         finished_at=at.astimezone(timezone.utc).replace(tzinfo=None),
         fetch_status="success", parse_status="success", write_status="success", records_written=1,
-        stages={"sleep_dates": [DAY.isoformat()], "heart_rate_seen_until": {
-            DAY.isoformat(): data_until.replace(tzinfo=timezone.utc).isoformat(),
-        } if data_until else {}},
+        stages=stages,
     ))
 
 
@@ -227,6 +233,138 @@ def test_an_afternoon_upload_can_still_confirm_sleep_after_the_fast_probes(wake)
     upload_heart_rate(wake, local(13, 31), local(13, 31))
     run_until(wake, local(14))
     assert [item[4] for item in morning_syncs(wake)] == [local(13, 46)]
+
+
+def _account_sleep(wake, at, *, duration=440):
+    store_sleep(wake, at.astimezone(ZONE).time().isoformat(), duration)
+    upload_heart_rate(wake, at, at + timedelta(minutes=12))
+    with wake.factory.begin() as db:
+        sleep = db.query(SleepRecord).filter_by(user_id="owner", date=DAY).one()
+        sleep.data = {**sleep.data, "source_scope": "user_fused",
+                      "out_of_bed_at": (at + timedelta(minutes=5)).isoformat()}
+
+
+def _account_revision(wake, at, *, omit=None, offset=2, fetched=None):
+    from vitalis.adapters.persistence.models import DailyMetric
+    with wake.factory.begin() as db:
+        db.query(DailyMetric).filter_by(user_id="owner", date=DAY).delete()
+        for metric, value, unit in [("sleep_hrv", 48, "ms"), ("sleep_rhr", 55, "bpm"), ("skin_temp_delta", 0, "C")]:
+            if metric != omit:
+                db.add(DailyMetric(
+                    user_id="owner", source="zepp", source_scope="user_summary", device_id="", date=DAY,
+                    metric=metric, value=value, unit=unit, qualification="vendor_reference",
+                    observed_at=local(0).replace(tzinfo=None), fetched_at=(fetched or wake.now).replace(tzinfo=None),
+                    revision_at=(at + timedelta(minutes=offset)).replace(tzinfo=None),
+                ))
+
+
+def _exhaust_fast_probes(wake, *, legacy):
+    """Only the final pre-restart response carried the new sleep."""
+    _account_sleep(wake, local(11, 1))
+    with wake.factory.begin() as db:
+        for index in range(1, 23):
+            key = f"previous-{index}"
+            at = local(12, 49) - timedelta(minutes=15 * (22 - index))
+            db.add(SyncAttempt(
+                id=key, user_id="owner", trigger="morning_probe", trigger_ref=f"morning-probe:{DAY}:{index}",
+                request_key=key, window_start=local(0).replace(tzinfo=None),
+                window_end=(local(0) + timedelta(days=1)).replace(tzinfo=None),
+                status="succeeded", timezone="Asia/Shanghai", created_at=at.replace(tzinfo=None),
+            ))
+        db.flush()
+        add_sleep_read(db, key, at, legacy=legacy)
+    wake.now = local(12, 54)
+
+
+@pytest.mark.parametrize("legacy,expected", [
+    (True, [local(12, 55), local(13, 10)]),
+    (False, [local(13, 4)]),
+])
+def test_restart_gets_missing_stable_reads_after_the_fast_probe_cap(wake, legacy, expected):
+    _exhaust_fast_probes(wake, legacy=legacy)
+    run_until(wake, local(12, 55))
+    assert [item[0] for item in wake.queued] == ["readiness_probe"]
+    _account_revision(wake, local(11, 1))
+    run_until(wake, expected[-1] + timedelta(minutes=1))
+    assert [item[4] for item in probes(wake)] == expected
+    assert not morning_syncs(wake)
+    run_until(wake, local(13, 20))
+    assert [item[4] for item in morning_syncs(wake)] == [expected[-1] + timedelta(minutes=1)]
+
+
+@pytest.mark.parametrize("problem", [
+    "missing_metric", "short_sleep", "missing_history", "no_exit", "mismatch", "empty_marker", "failure", "empty",
+])
+def test_restart_preserves_slow_polling_when_extra_reads_cannot_help(wake, problem):
+    _exhaust_fast_probes(wake, legacy=problem != "mismatch")
+    if problem == "missing_history":
+        forget_usual_nights(wake)
+    with wake.factory.begin() as db:
+        sleep = db.query(SleepRecord).filter_by(user_id="owner", date=DAY).one()
+        if problem == "short_sleep":
+            sleep.data = {**sleep.data, "sleep_duration": 260}
+        if problem == "no_exit":
+            sleep.data = {**sleep.data, "out_of_bed_at": None}
+        if problem == "mismatch":
+            sleep.data = {**sleep.data, "sleep_duration": 450}
+        if problem == "empty_marker":
+            chunk = db.query(SyncChunk).one()
+            chunk.stages = {**chunk.stages, "main_sleep_by_day": {}}
+    run_until(wake, local(12, 55))
+    _account_revision(wake, local(11, 1), omit="skin_temp_delta" if problem == "missing_metric" else None)
+    failed = problem in {"failure", "empty"}
+    run_until(wake, local(12, 56), probe_status="failed" if problem == "failure" else "succeeded")
+    if problem == "empty":
+        with wake.factory.begin() as db:
+            chunk = db.query(SyncChunk).order_by(SyncChunk.started_at.desc()).first()
+            chunk.stages = {"sleep_dates": []}
+            chunk.records_written = 0
+    run_until(wake, local(13, 19))
+    assert [item[4] for item in probes(wake)] == ([local(12, 55)] if failed else [])
+    assert not morning_syncs(wake)
+    run_until(wake, local(13, 27))
+    assert probes(wake)[-1][4] == (local(13, 25) if failed else local(13, 19))
+    assert not morning_syncs(wake)
+
+
+def test_sleep_corrections_restart_stability_but_cannot_reset_the_daily_extra_read_limit(wake):
+    _exhaust_fast_probes(wake, legacy=True)
+    run_until(wake, local(12, 55))
+    _account_revision(wake, local(11, 1))
+    run_until(wake, local(12, 57))
+    for before, duration in [(local(13, 13), 448), (local(13, 42), 455)]:
+        with wake.factory.begin() as db:
+            sleep = db.query(SleepRecord).filter_by(user_id="owner", date=DAY).one()
+            sleep.data = {**sleep.data, "sleep_duration": duration}
+        read_sleep(wake, wake.now)
+        run_until(wake, before)
+        assert not morning_syncs(wake)
+    assert [item[4] for item in probes(wake)] == [local(12, 55), local(13, 12)]
+    run_until(wake, local(13, 44))
+    assert probes(wake)[-1][4] == local(13, 42)
+    assert [item[4] for item in morning_syncs(wake)] == [local(13, 43)]
+
+
+@pytest.mark.parametrize("scenario", ["device_hour", "stable_sleep", "later_wake"])
+def test_late_morning_rechecks_at_the_corrected_hour(wake, scenario):
+    wake.now = local(11, 17)
+    _account_sleep(wake, local(11, 1))
+    run_until(wake, local(11, 19))
+    assert [item[0] for item in wake.queued] == ["morning_probe", "readiness_probe"]
+    _account_revision(wake, local(11, 1))
+    confirm = local(12, 1)
+    if scenario == "later_wake":
+        run_until(wake, local(11, 55))
+        _account_sleep(wake, local(11, 41), duration=475)
+        _account_revision(wake, local(11, 41))
+        confirm = local(12, 41)
+    elif scenario == "device_hour":
+        upload_heart_rate(wake, confirm, confirm)
+    run_until(wake, confirm + timedelta(minutes=1))
+    assert not morning_syncs(wake)
+    assert probes(wake)[-1][4] == confirm
+    run_until(wake, confirm + timedelta(minutes=3))
+    assert [item[4] for item in morning_syncs(wake)] == [confirm + timedelta(minutes=1)]
 
 
 def test_readiness_prefetched_once_per_updated_wake_without_starting_the_morning(wake):
@@ -501,31 +639,19 @@ def test_sleep_only_is_reserved_for_the_wake_probe(trigger, options):
 
 
 def stable_summary(wake, *, duration=425, offset=2, omit=None, changed=False, history=True):
-    from vitalis.adapters.persistence.models import DailyMetric
     if not history:
         forget_usual_nights(wake)
-    store_sleep(wake, "08:00:00", duration)
-    upload_heart_rate(wake, local(8), local(8, 12))
+    _account_sleep(wake, local(8), duration=duration)
     read_sleep(wake, local(8, 15))
+    if changed:
+        with wake.factory.begin() as db:
+            chunk = db.query(SyncChunk).one()
+            marker = chunk.stages["main_sleep_by_day"][DAY.isoformat()]
+            chunk.stages = {**chunk.stages, "main_sleep_by_day": {
+                DAY.isoformat(): {**marker, "sleep_duration": duration - 22},
+            }}
     read_sleep(wake, local(9))
-    with wake.factory.begin() as db:
-        sleep = db.query(SleepRecord).filter_by(user_id="owner", date=DAY).one()
-        marker = {"sleep_duration": duration, "wake_time": "08:00:00", "out_of_bed_at": local(8, 5).isoformat()}
-        sleep.data = {**sleep.data, **marker, "source_scope": "user_fused"}
-        for chunk in db.query(SyncChunk).order_by(SyncChunk.started_at):
-            if changed and chunk.started_at == local(8, 15).replace(tzinfo=None):
-                marker = {**marker, "sleep_duration": duration - 22}
-            else:
-                marker = {**marker, "sleep_duration": duration}
-            chunk.stages = {**chunk.stages, "main_sleep_by_day": {DAY.isoformat(): marker}}
-        for metric, value, unit in [("sleep_hrv", 48, "ms"), ("sleep_rhr", 55, "bpm"), ("skin_temp_delta", 0, "C")]:
-            if metric != omit:
-                db.add(DailyMetric(
-                    user_id="owner", source="zepp", source_scope="user_summary", device_id="", date=DAY,
-                    metric=metric, value=value, unit=unit, qualification="vendor_reference",
-                    observed_at=local(0).replace(tzinfo=None), fetched_at=local(8, 20).replace(tzinfo=None),
-                    revision_at=(local(8) + timedelta(minutes=offset)).replace(tzinfo=None),
-                ))
+    _account_revision(wake, local(8), offset=offset, omit=omit, fetched=local(8, 20))
 
 
 @pytest.mark.parametrize("options,expected", [

@@ -138,6 +138,16 @@ def _write_samples(
     return written
 
 
+def staged_sample_digest(
+    sample_source, workout_id: str, check: Callable[[], None] | None = None,
+) -> tuple[str, int]:
+    """Hash deterministic spool order before taking the health database write lock."""
+    return _hash_keys(
+        (_sample_key(sample) for sample in sample_source.iter_samples(workout_id)),
+        check,
+    )
+
+
 def write_streamed_workout_detail(
     repo,
     user_id: str,
@@ -148,6 +158,7 @@ def write_streamed_workout_detail(
     source: str = "zepp",
     fetched_at: datetime | None = None,
     check: Callable[[], None] | None = None,
+    staged_digest: tuple[str, int] | None = None,
 ) -> tuple[int, int]:
     """Publish metadata and staged samples atomically in a nested transaction.
 
@@ -185,12 +196,17 @@ def write_streamed_workout_detail(
     existing_hash, existing_count = _hash_keys(
         _existing_keys(db, user_id, workout_id, source), check
     )
-    incoming_hash, incoming_count = _hash_keys(
-        (_sample_key(sample) for sample in sample_source.iter_samples(workout_id)),
-        check,
+    incoming_hash, incoming_count = staged_digest or staged_sample_digest(
+        sample_source, workout_id, check,
     )
     samples_changed = existing_hash != incoming_hash or existing_count != incoming_count
 
+    # On a journal hit there may have been no DML yet. In sqlite3 legacy
+    # transaction mode RELEASE of an outermost SAVEPOINT would commit the
+    # detail before the coordinator gets to check the lease and commit.
+    connection = db.connection()
+    if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN")
     with db.begin_nested():
         if samples_changed:
             db.execute(
@@ -230,4 +246,4 @@ def write_streamed_workout_detail(
     return 1, incoming_count
 
 
-__all__ = ["SAMPLE_BATCH_SIZE", "write_streamed_workout_detail"]
+__all__ = ["SAMPLE_BATCH_SIZE", "staged_sample_digest", "write_streamed_workout_detail"]

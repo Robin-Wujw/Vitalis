@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import logging
+from time import perf_counter
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -984,45 +986,62 @@ class HealthRepository:
         checked_at: datetime | None, data_until: datetime | None,
     ) -> WakeCorroboration | None:
         """Collect evidence from consecutive matching reads and one Zepp account revision."""
+        proof, _ = self.wake_corroboration_status(
+            user_id, day, timezone_name=timezone_name, until=until,
+            checked_at=checked_at, data_until=data_until,
+        )
+        return proof
+
+    def wake_corroboration_status(
+        self, user_id: str, day: date, *, timezone_name: str, until: datetime,
+        checked_at: datetime | None, data_until: datetime | None,
+    ) -> tuple[WakeCorroboration | None, datetime | None]:
+        """Return actual evidence or the earliest useful time to read the sleep again."""
         from vitalis.intelligence.sleep_completion import (
-            SETTLED_WAKE_MINUTES, USUAL_SLEEP_NIGHTS, corroborates_wake, usual_sleep_minutes,
+            SETTLED_WAKE_MINUTES, STABLE_SLEEP_INTERVAL, USUAL_SLEEP_NIGHTS,
+            corroborates_wake, supports_wake_corroboration, usual_sleep_minutes,
         )
         from vitalis.time import local_clock_at
 
         if checked_at is None or data_until is None:
-            return None
+            return None, None
         sleep = self.get_sleep(user_id, day) or {}
         wake = local_clock_at(day, sleep.get("wake_time"), timezone_name)
         if wake is None or sleep.get("source_scope") != "user_fused":
-            return None
+            return None, None
         settled = wake.astimezone(timezone.utc) + timedelta(minutes=SETTLED_WAKE_MINUTES)
         if checked_at < settled or data_until >= settled:
-            return None
+            return None, None
         duration = sleep.get("sleep_duration")
         if isinstance(duration, bool) or not isinstance(duration, (float, int)):
-            return None
+            return None, None
         try:
             leave = datetime.fromisoformat(sleep["out_of_bed_at"])
         except (KeyError, TypeError, ValueError):
-            return None
+            return None, None
         if leave.tzinfo is None or data_until < leave:
-            return None
+            return None, None
         start, end = local_day_utc_bounds(day, timezone_name)
         stable_since = None
+        unmarked = False
         marker = {key: sleep.get(key) for key in ("wake_time", "sleep_duration", "out_of_bed_at")}
         for chunk, zone in self._sleep_reads(user_id, start, end, until):
             stages = chunk.stages or {}
             if day.isoformat() not in stages.get("sleep_dates", []):
                 continue
-            if (zone != timezone_name or not self._successful_sleep_read(chunk)
-                    or (stages.get("main_sleep_by_day") or {}).get(day.isoformat()) != marker):
+            if zone != timezone_name or not self._successful_sleep_read(chunk):
                 break
             read = chunk.started_at.replace(tzinfo=timezone.utc)
             if stable_since is None and read != checked_at:
-                return None
+                return None, None
+            if (stages.get("main_sleep_by_day") or {}).get(day.isoformat()) != marker:
+                # Only an older writer omitted the key. An empty map or a
+                # different sleep cannot support an accelerated first read.
+                unmarked = stable_since is None and "main_sleep_by_day" not in stages
+                break
             stable_since = read
-        if stable_since is None or stable_since == checked_at:
-            return None
+        if stable_since is None and not unmarked:
+            return None, None
         units = {"sleep_hrv": "ms", "sleep_rhr": "bpm", "skin_temp_delta": "C"}
         rows = self.db.scalars(select(orm.DailyMetric).where(
             orm.DailyMetric.user_id == user_id, orm.DailyMetric.date == day,
@@ -1033,10 +1052,10 @@ class HealthRepository:
             orm.DailyMetric.observed_at >= _naive_utc(start), orm.DailyMetric.observed_at < _naive_utc(end),
         )).all()
         if {row.metric: row.unit for row in rows} != units:
-            return None
+            return None, None
         revisions = {row.revision_at for row in rows}
         if len(revisions) != 1 or None in revisions:
-            return None
+            return None, None
         history = self.db.execute(select(orm.SleepRecord.date, orm.SleepRecord.data).where(
             orm.SleepRecord.user_id == user_id, orm.SleepRecord.date < day,
             orm.SleepRecord.date >= day - timedelta(days=USUAL_SLEEP_NIGHTS),
@@ -1048,17 +1067,24 @@ class HealthRepository:
         usual = usual_sleep_minutes(durations, day)
         revision = rows[0].revision_at.replace(tzinfo=timezone.utc)
         fetched = max(row.fetched_at for row in rows).replace(tzinfo=timezone.utc)
-        if usual is None or revision > fetched or not corroborates_wake(
-            wake=wake, checked=checked_at, observed=data_until, stable_since=stable_since,
-            out_of_bed=leave, revision=revision, duration=duration, usual=usual,
-        ):
-            return None
+        if usual is None or revision > fetched:
+            return None, None
+        candidate = dict(
+            wake=wake, checked=checked_at, observed=data_until, out_of_bed=leave,
+            revision=revision, duration=duration, usual=usual,
+        )
+        if stable_since is None or checked_at < stable_since + STABLE_SLEEP_INTERVAL:
+            if not supports_wake_corroboration(**candidate):
+                return None, None
+            return None, checked_at if stable_since is None else stable_since + STABLE_SLEEP_INTERVAL
+        if not corroborates_wake(stable_since=stable_since, **candidate):
+            return None, None
         return WakeCorroboration(
             wake_at=wake, checked_at=checked_at, stable_since=stable_since, out_of_bed_at=leave,
             revision_at=revision, fetched_at=fetched, duration_minutes=duration,
             reference_window_days=USUAL_SLEEP_NIGHTS, reference_nights=len(durations),
             reference_coverage=len(durations) / USUAL_SLEEP_NIGHTS, median_duration_minutes=usual,
-        )
+        ), None
 
     def sleep_range(self, user_id: str, start: date, end: date) -> list[dict]:
         rows = self.db.execute(
@@ -1139,7 +1165,9 @@ class HealthRepository:
         return written
 
     def _save_metric_samples(self, samples: list[MetricSample]) -> tuple[int, set[str]]:
+        started = perf_counter()
         result = self._write_metric_samples(samples)
+        written = perf_counter()
         # Daily features live in the same transaction as their samples, so a
         # rolled-back sync never leaves a summary without its source rows.
         touched = {
@@ -1149,6 +1177,12 @@ class HealthRepository:
         }
         for user_id, metric, day in sorted(touched):
             self.refresh_daily_features(user_id, metric, day)
+        done = perf_counter()
+        if done - started >= 1:
+            logging.getLogger("vitalis.sync").info(
+                "sync samples count=%d upsert_ms=%.0f features_ms=%.0f",
+                result[0], (written - started) * 1000, (done - written) * 1000,
+            )
         return result
 
     def refresh_daily_features(
@@ -1285,8 +1319,44 @@ class HealthRepository:
             else:
                 from sqlalchemy.dialects.postgresql import insert as dialect_insert
 
-            rows = [
-                {
+            table = orm.MetricSample.__table__
+            statement = dialect_insert(table)
+            incoming = statement.excluded
+            compared = (
+                "value", "unit", "source_field", "qualification",
+                "contributing_device_id", "revision_at",
+            )
+            upsert = statement.on_conflict_do_update(
+                index_elements=[
+                    "user_id", "source", "metric", "timestamp", "source_scope",
+                    "device_id", "source_record_id", "sample_ordinal",
+                ],
+                set_={name: incoming[name] for name in (*compared, "fetched_at", "journal_record_id")},
+                where=and_(
+                    or_(table.c.revision_at.is_(None), incoming.revision_at >= table.c.revision_at),
+                    or_(*(table.c[name].is_distinct_from(incoming[name]) for name in compared)),
+                ),
+            )
+
+            def write_batch(rows: list[dict]) -> None:
+                if dialect == "sqlite":
+                    # One reusable SQL shape. SQLite's executemany rowcount
+                    # excludes conflicts skipped by the revision/value guard.
+                    if self.db.execute(upsert, rows).rowcount > 0:
+                        changed_users.add(rows[0]["user_id"])
+                else:
+                    result = self.db.execute(upsert.values(rows).returning(table.c.user_id))
+                    changed_users.update(result.scalars())
+
+            batch: list[dict] = []
+            for (
+                user_id, source, metric, timestamp, source_scope, device_id,
+                source_record_id, sample_ordinal,
+            ), sample in deduplicated.items():
+                if batch and (len(batch) == 500 or batch[0]["user_id"] != user_id):
+                    write_batch(batch)
+                    batch = []
+                batch.append({
                     "user_id": user_id,
                     "source": source,
                     "metric": metric,
@@ -1298,42 +1368,11 @@ class HealthRepository:
                     "value": sample.value,
                     "unit": sample.unit,
                     **self._chart_observation_metadata(sample, sample=True, journal=journal),
-                }
-                for (
-                    user_id, source, metric, timestamp, source_scope, device_id,
-                    source_record_id, sample_ordinal,
-                ), sample in deduplicated.items()
-            ]
-            for offset in range(0, len(rows), 500):
-                statement = dialect_insert(orm.MetricSample).values(rows[offset:offset + 500])
-                result = self.db.execute(
-                    statement.on_conflict_do_update(
-                        index_elements=[
-                            "user_id", "source", "metric", "timestamp", "source_scope",
-                            "device_id", "source_record_id", "sample_ordinal",
-                        ],
-                        set_={
-                            "value": statement.excluded.value,
-                            "unit": statement.excluded.unit,
-                            **{name: getattr(statement.excluded, name) for name in (
-                                "source_field", "qualification", "revision_at", "fetched_at", "journal_record_id", "contributing_device_id",
-                            )},
-                        },
-                        where=and_(
-                            or_(orm.MetricSample.revision_at.is_(None),
-                                statement.excluded.revision_at >= orm.MetricSample.revision_at),
-                            or_(orm.MetricSample.value.is_distinct_from(statement.excluded.value),
-                                orm.MetricSample.unit.is_distinct_from(statement.excluded.unit),
-                                orm.MetricSample.source_field.is_distinct_from(statement.excluded.source_field),
-                                orm.MetricSample.qualification.is_distinct_from(statement.excluded.qualification),
-                                 orm.MetricSample.contributing_device_id.is_distinct_from(statement.excluded.contributing_device_id),
-                                orm.MetricSample.revision_at.is_distinct_from(statement.excluded.revision_at)),
-                        ),
-                    ).returning(orm.MetricSample.user_id)
-                )
-                changed_users.update(row[0] for row in result.fetchall())
+                })
+            if batch:
+                write_batch(batch)
             self.db.flush()
-            return len(rows), changed_users
+            return len(deduplicated), changed_users
 
         written = 0
         for (
@@ -2798,6 +2837,15 @@ class HealthRepository:
         return LoadWorkoutBatch(
             output, truncated=truncated, summary_truncated=summary_truncated,
         )
+
+    def workout_summary_data(self, user_id: str, workout_id: str, *, source: str) -> dict:
+        """Read the current summary, independent of cached ORM workout instances."""
+        data = self.db.scalar(select(orm.Workout.data).where(
+            orm.Workout.user_id == user_id,
+            orm.Workout.source == source,
+            orm.Workout.workout_id == workout_id,
+        ))
+        return data if isinstance(data, dict) else {}
 
     def workout(
         self, user_id: str, workout_id: str, source: str = "zepp"

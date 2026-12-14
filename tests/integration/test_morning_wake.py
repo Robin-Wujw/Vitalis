@@ -673,6 +673,121 @@ def test_cross_confirmation_cannot_start_before_an_hour(wake):
     assert morning_syncs(wake) == []
 
 
+@pytest.mark.parametrize("slow", [False, True])
+def test_stable_wake_waiting_for_account_checks_only_missing_stream_and_does_not_send(wake, monkeypatch, caplog, slow):
+    if slow:
+        monkeypatch.setattr(settings, "morning_wake_max_probes", 1)
+    stable_summary(wake, offset=-42)
+    caplog.set_level("INFO", logger="vitalis.scheduler")
+    wake.now = local(9, 1)
+    run_until(wake, local(9, 13))
+    assert not morning_syncs(wake)
+    assert [item[4] for item in wake.queued if item[0] == "readiness_probe"] == [local(9, 2), local(9, 12)]
+    assert len(probes(wake)) == 1
+    assert "sleep=stable" in caplog.text and "readiness=old_revision" in caplog.text
+    assert "band=unchanged" in caplog.text
+    assert "owner" not in caplog.text and "08:00" not in caplog.text
+    _account_revision(wake, local(8))
+    run_until(wake, local(9, 16))
+    assert [item[4] for item in morning_syncs(wake)] == [local(9, 13)]
+
+
+@pytest.mark.parametrize("problem", ["unusual", "failed", "empty", "corrected"])
+def test_stale_account_alone_cannot_accelerate_an_unconfirmed_read(wake, problem):
+    stable_summary(wake, offset=-42, duration=250 if problem == "unusual" else 425)
+    wake.now = local(9, 1)
+    run_until(wake, local(9, 3))
+    if problem == "corrected":
+        _account_sleep(wake, local(9, 2))
+        read_sleep(wake, local(9, 3))
+    if problem in ("failed", "empty"):
+        with wake.factory.begin() as db:
+            row = db.query(SyncAttempt).filter_by(trigger="morning_probe").one()
+            if problem == "failed":
+                row.status = "failed"
+            else:
+                db.query(SyncChunk).filter_by(attempt_id=row.id).one().stages = {"sleep_dates": []}
+    run_until(wake, local(9, 15))
+    assert not morning_syncs(wake)
+    reads = [item[2] for item in wake.queued if item[0] == "readiness_probe"]
+    # A corrected wake gets one new prefetch, but no accelerated retries.
+    assert len(reads) == (2 if problem == "corrected" else 1)
+    assert all(key.endswith(":1") for key in reads)
+
+
+def test_readiness_budget_survives_restart_and_corrected_wake(wake, monkeypatch):
+    stable_summary(wake, offset=-40)
+    monkeypatch.setattr(jobs, "MAX_FAST_READINESS_READS", 2)
+    wake.now = local(9, 1)
+    with wake.factory.begin() as db:
+        db.add(SyncAttempt(
+            id="prior", user_id="owner", trigger="readiness_probe", trigger_ref=f"readiness-probe:{DAY}:2300:1",
+            request_key="prior", window_start=local(0).replace(tzinfo=None),
+            window_end=local(23).replace(tzinfo=None), status="succeeded", timezone="Asia/Shanghai",
+            created_at=local(8, 20).replace(tzinfo=None),
+        ))
+    run_until(wake, local(9, 34))
+    assert [item[4] for item in wake.queued if item[0] == "readiness_probe"] == [local(9, 2), local(9, 32)]
+    assert not morning_syncs(wake)
+
+
+def test_unknown_cloud_does_not_count_as_unchanged(wake, caplog):
+    caplog.set_level("INFO", logger="vitalis.scheduler")
+    stable_summary(wake, offset=-42)
+    with wake.factory.begin() as db:
+        row = db.query(SyncChunk).order_by(SyncChunk.started_at.desc()).first()
+        row.stages = {**row.stages, "heart_rate_seen_until": {}}
+    wake.now = local(9, 1)
+    jobs.morning_wake_job(now=wake.now)
+    assert "band=unknown" in caplog.text and "band=unchanged" not in caplog.text
+    assert not morning_syncs(wake)
+
+
+@pytest.mark.parametrize("issue", ["missing", "incomplete", "failed", "ahead"])
+def test_readiness_retry_only_accelerates_for_recoverable_evidence(wake, issue, caplog):
+    caplog.set_level("INFO", logger="vitalis.scheduler")
+    _account_sleep(wake, local(8))
+    read_sleep(wake, local(8, 15))
+    upload_heart_rate(wake, local(8, 20), local(8, 21))
+    read_sleep(wake, local(9))
+    wake.now = local(9, 1)
+    if issue == "incomplete":
+        _account_revision(wake, local(8), omit="sleep_rhr")
+    if issue == "ahead":
+        _account_revision(wake, local(8), offset=22)
+    run_until(wake, local(9, 3))
+    if issue == "failed":
+        with wake.factory.begin() as db:
+            db.query(SyncAttempt).filter_by(trigger="readiness_probe").update({"status": "failed"})
+    run_until(wake, local(9, 15))
+    assert "band=advanced" in caplog.text
+    assert sum(item[0] == "readiness_probe" for item in wake.queued) == (1 if issue in {"failed", "ahead"} else 2)
+    assert not morning_syncs(wake)
+
+
+@pytest.mark.parametrize("delay,active", [(30, False), (100, True), (100, False)])
+def test_probe_analysis_yields_one_scheduler_tick_and_active_morning_only(wake, monkeypatch, delay, active):
+    from vitalis.adapters.persistence import HealthRepository, analysis_jobs, repositories
+    monkeypatch.setattr(repositories, "ANALYSIS_REFRESH_DAYS", 100_000)
+    now = local(9, 5).replace(tzinfo=None)
+    monkeypatch.setattr(analysis_jobs, "_now", lambda: now)
+    queue = analysis_jobs.SqlAnalysisJobRepository(wake.factory)
+    with wake.factory.begin() as db:
+        job = HealthRepository(db).enqueue_analysis_job(
+            "owner", DAY, event_type="source_sync", source="zepp",
+            execution_context={"origin": "readiness_probe", "notification_policy": "suppress"},
+        )
+        job.created_at = now - timedelta(seconds=delay)
+        if active:
+            db.add(SyncAttempt(id="syncing", user_id="owner", trigger="morning", request_key="start",
+                               window_start=local(0).replace(tzinfo=None), window_end=local(23).replace(tzinfo=None),
+                               status="queued", created_at=now, timezone="Asia/Shanghai"))
+    if delay == 30 or active:
+        assert queue.claim(300) is None
+        monkeypatch.setattr(analysis_jobs, "_now", lambda: now + timedelta(minutes=16))
+    assert queue.claim(300).id == job.id
+
+
 def test_partial_morning_keeps_retrying_without_another_immediate_full_sync(wake):
     store_sleep(wake, "08:00:00", 420)
     upload_heart_rate(wake, local(9), local(9))

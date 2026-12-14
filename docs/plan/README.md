@@ -32,6 +32,7 @@ Vitalis 已有从 Zepp 取数、分析、保存报告，再通过 API、PushPlus
 | P0 | [确认网页登录可靠，再删除旧插件入口](zepp-web-login.md) | 核对历史回填、晨晚报和连续两周使用记录；不能按原定日期直接删除。 |
 | P1 | [验证图表数据与报告接收效果](report-chart-validation.md) | 数据来源已部署；晨晚报短总结与睡眠/压力微图改版先做私密预览，再验收接收效果。 |
 | P1 | [同步时别让数据库阻塞心跳](sync-write-transactions.md) | 合成负载下已缩短写入时间，待核验真实晨晚同步的锁等待和心跳。 |
+| P1 | [从 ZeppBridge 补充数据与训练能力](zeppbridge-capabilities.md) | 先核对训练明细版本、运动后心率回落和跨窗口比较，再选择新增云端接口。 |
 | P1 | [无损回收历史分析占用](historical-snapshot-storage.md) | 先准备有独立容量的候选环境，再验证逐批转换和换库。 |
 | P1 | [重启错过周报，也能补上并留下漏发记录](weekly-delivery-reliability.md) | 先确定允许补发到几点，再复现跨发送时刻重启。 |
 | P1 | [让月报摘要和正文使用同一套比较](monthly-comparison-consistency.md) | 确定每个指标采用哪个来源、怎么算变化。 |

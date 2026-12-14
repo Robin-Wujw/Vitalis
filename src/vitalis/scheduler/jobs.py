@@ -2,6 +2,7 @@
 
 import logging
 import os
+from dataclasses import dataclass
 from pathlib import Path
 import socket
 import time
@@ -24,6 +25,8 @@ MORNING_REPORT_SYNC_DAYS = 2
 READINESS_PROBE_TRIGGER = "readiness_probe"
 SLOW_PROBE_INTERVAL = timedelta(minutes=30)
 MAX_STABILITY_PROBES = 2
+STABLE_READINESS_INTERVAL = timedelta(minutes=10)
+MAX_FAST_READINESS_READS = 30
 MORNING_WAKE_CHECK_SECONDS = 60
 # Off-peak shadow batch: after the nightly sync, before the earliest wake window.
 SHADOW_BATCH_TIME = (3, 30)
@@ -186,7 +189,8 @@ def _sync_user(
             target_date=target_date,
         )
     attempt_id = attempt.id if attempt is not None else None
-    log.info("%s queued: user=%s attempt=%s", label, user_id, attempt_id)
+    if label not in {MORNING_PROBE_TRIGGER, READINESS_PROBE_TRIGGER, "morning"}:
+        log.info("%s queued: user=%s attempt=%s", label, user_id, attempt_id)
     return attempt_id
 
 
@@ -246,7 +250,23 @@ def morning_wake_job(now: datetime | None = None) -> int:
     return queued
 
 
-def _morning_confirmation(repo, user_id: str, today: date, now: datetime):
+@dataclass(frozen=True)
+class MorningCheck:
+    reason: str | None
+    settles_at: datetime | None
+    checked_at: datetime | None
+    data_until: datetime | None
+    sleep: str
+    readiness: str = "unchecked"
+    band: str = "unknown"
+    recheck_at: datetime | None = None
+
+    def log_wait(self, action: str) -> None:
+        log.info("morning waiting: sleep=%s readiness=%s band=%s next=%s",
+                 self.sleep, self.readiness, self.band, action)
+
+
+def _morning_confirmation(repo, user_id: str, today: date, now: datetime) -> MorningCheck:
     """Use the same latest-read evidence before starting sync and before sending."""
     from vitalis.application.delivery_policy import morning_sleep_has_ended, morning_wake_settles_at
     from vitalis.time import local_day_utc_bounds
@@ -256,21 +276,21 @@ def _morning_confirmation(repo, user_id: str, today: date, now: datetime):
     checked_at, data_until = repo.sleep_confirmation(user_id, start, end, now)
     params = {"timezone": settings.timezone, "morning_window": settings.morning_wake_window()}
     settles_at = morning_wake_settles_at(today, wake_time, sleep_minutes, **params)
-    reason = None
-    recheck_at = None
-    if settles_at is not None and settles_at <= now:
-        if morning_sleep_has_ended(
-            today, wake_time, sleep_minutes, data_until=data_until, checked_at=checked_at, **params,
-        ):
-            reason = "device_hour"
-        else:
-            proof, recheck_at = repo.wake_corroboration_status(
-                user_id, today, timezone_name=settings.timezone, until=now,
-                checked_at=checked_at, data_until=data_until,
-            )
-            if proof is not None:
-                reason = "stable_sleep"
-    return reason, settles_at, checked_at, data_until, recheck_at
+    if settles_at is None or settles_at > now:
+        return MorningCheck(None, settles_at, checked_at, data_until,
+                            "no_candidate" if settles_at is None else "waiting_hour")
+    if morning_sleep_has_ended(
+        today, wake_time, sleep_minutes, data_until=data_until, checked_at=checked_at, **params,
+    ):
+        return MorningCheck("device_hour", settles_at, checked_at, data_until, "confirmed", band="covered")
+    evidence = repo.wake_corroboration_status(
+        user_id, today, timezone_name=settings.timezone, until=now,
+        checked_at=checked_at, data_until=data_until,
+    )
+    return MorningCheck(
+        "stable_sleep" if evidence.proof else None, settles_at, checked_at, data_until,
+        evidence.sleep, evidence.readiness, evidence.band, evidence.recheck_at,
+    )
 
 
 def _morning_analysis_pending(repo, user_id: str, day: date) -> bool:
@@ -317,8 +337,10 @@ def _morning_wake_step(user_id: str, today: date, now: datetime) -> str | None:
             if last.status == "succeeded" and _morning_analysis_pending(repo, user_id, today):
                 return None
 
-        reason, settles_at, checked_at, data_until, recheck_at = _morning_confirmation(repo, user_id, today, now)
-        if reason:
+        check = _morning_confirmation(repo, user_id, today, now)
+        checked_at, data_until = check.checked_at, check.data_until
+        settles_at, recheck_at = check.settles_at, check.recheck_at
+        if check.reason:
             if not retry_due:
                 return None
             if (waiting_for_sleep and last is not None and last.status == "succeeded"
@@ -337,8 +359,7 @@ def _morning_wake_step(user_id: str, today: date, now: datetime) -> str | None:
                 user_id, days=days, label="morning",
                 trigger_ref=f"morning:{today}:{len(syncs) + 1}", repository=repo,
             )
-            log.info("morning report sync queued: user=%s reason=%s probes=%s",
-                     user_id, reason, len(probes))
+            log.info("morning report sync queued: reason=%s probes=%s", check.reason, len(probes))
             return "morning"
 
         latest = probes[-1].created_at if probes else None
@@ -348,6 +369,7 @@ def _morning_wake_step(user_id: str, today: date, now: datetime) -> str | None:
         settled = None if settles_at is None else settles_at.astimezone(timezone.utc).replace(tzinfo=None)
         confirm = settled is not None and settled <= current and (latest is None or latest < settled)
         if confirm or latest is None or current >= latest + interval:
+            check.log_wait("band")
             _sync_user(
                 user_id, days=1, label=MORNING_PROBE_TRIGGER,
                 trigger_ref=f"morning-probe:{today}:{len(probes) + 1}",
@@ -373,16 +395,28 @@ def _morning_wake_step(user_id: str, today: date, now: datetime) -> str | None:
             extra_prefix = f"morning-probe:{today}:stable:"
             extras = sum(row.trigger_ref.startswith(extra_prefix) for row in probes)
             if extras < MAX_STABILITY_PROBES:
+                check.log_wait("stable_repeat")
                 _sync_user(
                     user_id, days=1, label=MORNING_PROBE_TRIGGER,
                     trigger_ref=f"{extra_prefix}{extras + 1}", repository=repo, sleep_only=True,
                 )
                 return "probe"
-        if reads and (now < settles_at or current < reads[-1].created_at + (
-                timedelta(hours=1) if slow else SLOW_PROBE_INTERVAL)):
+        # Account revisions and the band upload can advance independently.
+        # Reuse persisted attempts across restarts and changes of wake time.
+        fast_readiness = (
+            check.sleep == "stable" and check.readiness in {"old_revision", "missing", "incomplete"}
+            and len(prefetches) < MAX_FAST_READINESS_READS
+            and probes[-1].status == "succeeded" and checked_at.replace(tzinfo=None) >= latest
+            and (not reads or reads[-1].status == "succeeded")
+        )
+        retry_interval = timedelta(hours=1) if slow else SLOW_PROBE_INTERVAL
+        if fast_readiness:
+            retry_interval = STABLE_READINESS_INTERVAL
+        if reads and (now < settles_at or current < reads[-1].created_at + retry_interval):
             return None
         if prefetches and current < prefetches[-1].created_at + timedelta(minutes=5):
             return None
+        check.log_wait("readiness_fast" if fast_readiness else "readiness")
         _sync_user(user_id, days=1, label=READINESS_PROBE_TRIGGER,
                    trigger_ref=f"{prefix}{len(reads) + 1}", repository=repo)
         return "readiness_probe"
@@ -613,7 +647,7 @@ def _morning_snapshot_blocker(repo, user_id: str, day: date, payload: dict) -> s
             or sleep.get("sleep_duration") != saved.get("duration_minutes")
         ):
             return "sleep_incomplete"
-        if not _morning_confirmation(repo, user_id, day, _utc_now())[0]:
+        if not _morning_confirmation(repo, user_id, day, _utc_now()).reason:
             return "sleep_incomplete"
     return None
 

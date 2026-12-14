@@ -130,11 +130,18 @@ class SqlAnalysisJobRepository:
             SyncAttempt.status.in_(("queued", "running")),
             SyncAttempt.created_at >= now - timedelta(minutes=15),
         ))
+        # A readiness revision can arrive just before the next wake tick.
+        # Give that tick time to queue the full sync before starting a long
+        # silent analysis. Without a sync the job remains due after 90 s.
+        origin = AnalysisJob.execution_context["origin"].as_string()
         intermediate = and_(
             AnalysisJob.status == "queued", AnalysisJob.delivery_period.is_(None),
-            AnalysisJob.execution_context["origin"].as_string() == "morning",
             AnalysisJob.execution_context["notification_policy"].as_string() == "suppress",
-            writing_morning,
+            or_(
+                and_(origin.in_(("morning", "readiness_probe")), writing_morning),
+                and_(origin == "readiness_probe", AnalysisJob.event_type == "source_sync",
+                     AnalysisJob.created_at > now - timedelta(seconds=90)),
+            ),
         )
         claimable = due & (AnalysisJob.attempt_count < MAX_ANALYSIS_ATTEMPTS) & ~intermediate.is_(True)
         owner = AnalysisJob.user_id == user_id if user_id is not None else True

@@ -89,6 +89,16 @@ _EXPECTED_UNSET = object()
 
 
 @dataclass(frozen=True)
+class WakeEvidence:
+    """Only proof can qualify a report. The other fields guide the next read."""
+    sleep: str
+    readiness: str = "unchecked"
+    band: str = "unknown"
+    proof: WakeCorroboration | None = None
+    recheck_at: datetime | None = None
+
+
+@dataclass(frozen=True)
 class WorkoutAnalysisSample:
     source: str
     workout_id: str
@@ -986,44 +996,45 @@ class HealthRepository:
         checked_at: datetime | None, data_until: datetime | None,
     ) -> WakeCorroboration | None:
         """Collect evidence from consecutive matching reads and one Zepp account revision."""
-        proof, _ = self.wake_corroboration_status(
+        return self.wake_corroboration_status(
             user_id, day, timezone_name=timezone_name, until=until,
             checked_at=checked_at, data_until=data_until,
-        )
-        return proof
+        ).proof
 
     def wake_corroboration_status(
         self, user_id: str, day: date, *, timezone_name: str, until: datetime,
         checked_at: datetime | None, data_until: datetime | None,
-    ) -> tuple[WakeCorroboration | None, datetime | None]:
-        """Return actual evidence or the earliest useful time to read the sleep again."""
+    ) -> WakeEvidence:
+        """Keep stable sleep separate from a missing or stale account revision."""
         from vitalis.intelligence.sleep_completion import (
             SETTLED_WAKE_MINUTES, STABLE_SLEEP_INTERVAL, USUAL_SLEEP_NIGHTS,
-            corroborates_wake, supports_wake_corroboration, usual_sleep_minutes,
+            readiness_alignment, supports_stable_sleep, usual_sleep_minutes,
         )
         from vitalis.time import local_clock_at
 
         if checked_at is None or data_until is None:
-            return None, None
+            return WakeEvidence("missing_read")
         sleep = self.get_sleep(user_id, day) or {}
         wake = local_clock_at(day, sleep.get("wake_time"), timezone_name)
         if wake is None or sleep.get("source_scope") != "user_fused":
-            return None, None
+            return WakeEvidence("no_fused_sleep")
         settled = wake.astimezone(timezone.utc) + timedelta(minutes=SETTLED_WAKE_MINUTES)
         if checked_at < settled or data_until >= settled:
-            return None, None
+            return WakeEvidence("outside_cross_check")
         duration = sleep.get("sleep_duration")
         if isinstance(duration, bool) or not isinstance(duration, (float, int)):
-            return None, None
+            return WakeEvidence("missing_duration")
         try:
             leave = datetime.fromisoformat(sleep["out_of_bed_at"])
         except (KeyError, TypeError, ValueError):
-            return None, None
+            return WakeEvidence("missing_exit")
         if leave.tzinfo is None or data_until < leave:
-            return None, None
+            return WakeEvidence("unverified_exit")
         start, end = local_day_utc_bounds(day, timezone_name)
         stable_since = None
         unmarked = False
+        band = "unknown"
+        compared = False
         marker = {key: sleep.get(key) for key in ("wake_time", "sleep_duration", "out_of_bed_at")}
         for chunk, zone in self._sleep_reads(user_id, start, end, until):
             stages = chunk.stages or {}
@@ -1033,15 +1044,42 @@ class HealthRepository:
                 break
             read = chunk.started_at.replace(tzinfo=timezone.utc)
             if stable_since is None and read != checked_at:
-                return None, None
+                return WakeEvidence("replaced_read")
             if (stages.get("main_sleep_by_day") or {}).get(day.isoformat()) != marker:
                 # Only an older writer omitted the key. An empty map or a
                 # different sleep cannot support an accelerated first read.
                 unmarked = stable_since is None and "main_sleep_by_day" not in stages
                 break
+            if stable_since is not None and not compared:
+                # Compare adjacent valid reads of this same main sleep only.
+                compared = True
+                previous = (stages.get("heart_rate_seen_until") or {}).get(day.isoformat())
+                try:
+                    previous = datetime.fromisoformat(previous)
+                except (ValueError, TypeError):
+                    previous = None
+                if previous and previous.tzinfo and start <= previous <= read:
+                    band = "advanced" if data_until > previous else "unchanged" if data_until == previous else "regressed"
             stable_since = read
         if stable_since is None and not unmarked:
-            return None, None
+            return WakeEvidence("missing_marker")
+        history = self.db.execute(select(orm.SleepRecord.date, orm.SleepRecord.data).where(
+            orm.SleepRecord.user_id == user_id, orm.SleepRecord.date < day,
+            orm.SleepRecord.date >= day - timedelta(days=USUAL_SLEEP_NIGHTS),
+        ))
+        durations = {
+            d: data["sleep_duration"] for d, data in history if data.get("source_scope") == "user_fused"
+            and type(data.get("sleep_duration")) in (float, int) and data["sleep_duration"] > 0
+        }
+        usual = usual_sleep_minutes(durations, day)
+        if usual is None or not supports_stable_sleep(
+            wake=wake, checked=checked_at, observed=data_until, out_of_bed=leave, duration=duration, usual=usual,
+        ):
+            return WakeEvidence("insufficient_history" if usual is None else "ineligible", band=band)
+        if stable_since is not None and stable_since < wake.astimezone(timezone.utc):
+            return WakeEvidence("invalid_read_time", band=band)
+        stable = stable_since is not None and checked_at >= stable_since + STABLE_SLEEP_INTERVAL
+        state = "stable" if stable else "await_repeat"
         units = {"sleep_hrv": "ms", "sleep_rhr": "bpm", "skin_temp_delta": "C"}
         rows = self.db.scalars(select(orm.DailyMetric).where(
             orm.DailyMetric.user_id == user_id, orm.DailyMetric.date == day,
@@ -1052,39 +1090,27 @@ class HealthRepository:
             orm.DailyMetric.observed_at >= _naive_utc(start), orm.DailyMetric.observed_at < _naive_utc(end),
         )).all()
         if {row.metric: row.unit for row in rows} != units:
-            return None, None
+            return WakeEvidence(state, "incomplete" if rows else "missing", band)
         revisions = {row.revision_at for row in rows}
         if len(revisions) != 1 or None in revisions:
-            return None, None
-        history = self.db.execute(select(orm.SleepRecord.date, orm.SleepRecord.data).where(
-            orm.SleepRecord.user_id == user_id, orm.SleepRecord.date < day,
-            orm.SleepRecord.date >= day - timedelta(days=USUAL_SLEEP_NIGHTS),
-        ))
-        durations = {
-            d: data["sleep_duration"] for d, data in history if data.get("source_scope") == "user_fused"
-            and type(data.get("sleep_duration")) in (float, int) and data["sleep_duration"] > 0
-        }
-        usual = usual_sleep_minutes(durations, day)
+            return WakeEvidence(state, "unverified_revision", band)
         revision = rows[0].revision_at.replace(tzinfo=timezone.utc)
         fetched = max(row.fetched_at for row in rows).replace(tzinfo=timezone.utc)
-        if usual is None or revision > fetched:
-            return None, None
-        candidate = dict(
-            wake=wake, checked=checked_at, observed=data_until, out_of_bed=leave,
-            revision=revision, duration=duration, usual=usual,
-        )
-        if stable_since is None or checked_at < stable_since + STABLE_SLEEP_INTERVAL:
-            if not supports_wake_corroboration(**candidate):
-                return None, None
-            return None, checked_at if stable_since is None else stable_since + STABLE_SLEEP_INTERVAL
-        if not corroborates_wake(stable_since=stable_since, **candidate):
-            return None, None
-        return WakeCorroboration(
+        if revision > fetched:
+            return WakeEvidence(state, "unverified_revision", band)
+        alignment = readiness_alignment(wake, revision)
+        if alignment != "aligned":
+            return WakeEvidence(state, alignment, band)
+        if not stable:
+            retry = checked_at if stable_since is None else stable_since + STABLE_SLEEP_INTERVAL
+            return WakeEvidence(state, alignment, band, recheck_at=retry)
+        proof = WakeCorroboration(
             wake_at=wake, checked_at=checked_at, stable_since=stable_since, out_of_bed_at=leave,
             revision_at=revision, fetched_at=fetched, duration_minutes=duration,
             reference_window_days=USUAL_SLEEP_NIGHTS, reference_nights=len(durations),
             reference_coverage=len(durations) / USUAL_SLEEP_NIGHTS, median_duration_minutes=usual,
-        ), None
+        )
+        return WakeEvidence(state, alignment, band, proof=proof)
 
     def sleep_range(self, user_id: str, start: date, end: date) -> list[dict]:
         rows = self.db.execute(

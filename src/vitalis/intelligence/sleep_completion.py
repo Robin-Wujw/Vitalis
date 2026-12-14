@@ -51,30 +51,22 @@ def main_sleep_finished(
     )
 
 
-def supports_wake_corroboration(
+def supports_stable_sleep(
     *, wake: datetime, checked: datetime, observed: datetime,
-    out_of_bed: datetime, revision: datetime, duration: float, usual: float | None,
+    out_of_bed: datetime, duration: float, usual: float | None,
 ) -> bool:
-    """Check all prerequisites except repeated readings of the same sleep."""
+    """Evaluate the sleep evidence independently of the account revision."""
     wake = wake.astimezone(timezone.utc)
     return (
         usual is not None and duration >= max(MIN_MAIN_SLEEP_MINUTES, 0.8 * usual)
         and checked >= wake + timedelta(minutes=SETTLED_WAKE_MINUTES)
         and wake <= out_of_bed <= wake + timedelta(minutes=30)
         and out_of_bed <= observed <= checked
-        and abs(revision - wake) <= timedelta(minutes=10)
     )
 
 
-def corroborates_wake(
-    *, wake: datetime, checked: datetime, observed: datetime, stable_since: datetime,
-    out_of_bed: datetime, revision: datetime, duration: float, usual: float | None,
-) -> bool:
-    """Conservative operating thresholds, not a clinical determination of waking."""
-    return (
-        wake.astimezone(timezone.utc) <= stable_since <= checked - STABLE_SLEEP_INTERVAL
-        and supports_wake_corroboration(
-            wake=wake, checked=checked, observed=observed, out_of_bed=out_of_bed,
-            revision=revision, duration=duration, usual=usual,
-        )
-    )
+def readiness_alignment(wake: datetime, revision: datetime) -> str:
+    delta = revision - wake.astimezone(timezone.utc)
+    if abs(delta) <= timedelta(minutes=10):
+        return "aligned"
+    return "old_revision" if delta < timedelta(0) else "later_revision"

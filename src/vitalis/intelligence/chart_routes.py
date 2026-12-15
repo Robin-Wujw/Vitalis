@@ -5,10 +5,8 @@ from collections import defaultdict
 from hashlib import sha256
 
 from .chart_contracts import Chart, ChartBundle, ChartRoute
-from .localization import ZEPP_CLOUD_RESPIRATION
 
 ACCOUNT_SCOPES = frozenset({'user_summary', 'user_fused'})
-_RESPIRATION_ROUTE = 'zepp:respiratory_rate'
 
 
 def _device_key(source: str, identity: str) -> str:
@@ -38,7 +36,9 @@ def attach_source_routes(charts: list[Chart], inventory: list[dict]) -> list[Cha
     output = []
     for chart in charts:
         routes = {key:value.model_copy(deep=True) for key,value in base.items()}
-        routes['zepp:account'] = ChartRoute(id='zepp:account',kind='account',label='Zepp 账户汇总',source='zepp',
+        respiration = chart.key == 'respiratory_rate'
+        routes['zepp:account'] = ChartRoute(id='zepp:account',kind='account',
+            label='Zepp 账号' if respiration else 'Zepp 账户汇总',source='zepp',
             reason='本窗口未取得账户级结果；不从设备数据自行补成厂商融合值。')
 
         def route_for(source, scope, device=None, *, analysis=False, series_row=None):
@@ -56,10 +56,11 @@ def attach_source_routes(charts: list[Chart], inventory: list[dict]) -> list[Cha
                     kind, label = 'device','未匹配设备 · '+str(device)[-4:]
             elif source in {'hevy','user'}:
                 key, kind, label = source+':external','external',source+' 外部记录'
-            elif (chart.key == 'respiratory_rate' and source == 'zepp' and scope == 'unknown' and not device
+            elif (respiration and source == 'zepp' and scope == 'unknown' and not device
                   and series_row is not None and series_row.source_field == 'RespiratoryRate.measurements'
                   and series_row.unit == 'brpm' and series_row.qualification == 'vendor_recorded'):
-                key, kind, label = _RESPIRATION_ROUTE, 'unknown', ZEPP_CLOUD_RESPIRATION
+                # Navigation only. Keep the original provenance on the minute series.
+                return routes['zepp:account']
             else:
                 key, kind, label = source+':unknown','unknown','设备归属未确认'
             if key not in routes:
@@ -111,8 +112,8 @@ def attach_source_routes(charts: list[Chart], inventory: list[dict]) -> list[Cha
             source_summaries.append(row.model_copy(update={'route_id':route.id}))
         for route in routes.values():
             if route.state=='available':
-                route.reason=('厂商账户级结果，未披露的融合算法不由 Vitalis 猜测或重算。' if route.kind=='account'
-                    else 'Zepp 上传的呼吸频率每分钟只有一个值，云端记录不带设备标识。' if route.id == _RESPIRATION_ROUTE
+                route.reason=('当前 Zepp 账号的呼吸频率采样，按观测时间展示。' if respiration and route.id=='zepp:account'
+                    else '厂商账户级结果，未披露的融合算法不由 Vitalis 猜测或重算。' if route.kind=='account'
                     else '来源未能可靠归属设备，不作为第三条账户融合值。' if route.kind=='unknown'
                     else '保留原始来源；同设备别名仅分组显示，不合并或平均曲线。' if route.kind=='device'
                     else '由 Vitalis 对已保存事实计算，不是厂商融合结果。')

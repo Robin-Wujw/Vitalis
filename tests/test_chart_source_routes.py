@@ -66,19 +66,23 @@ def test_respiration_cloud_track_is_distinct_from_both_devices_and_unverified_hi
     ProfileLoader(SimpleNamespace(heart_rate_minute_medians=lambda *args: []))._add_chart_inputs(raw, raw.day)
     assert raw.chart_samples['respiratory_rate'] == [cloud, watch]
     chart = build_chart_bundle(raw, raw.day, raw.day).charts[0]
-    route = next(r for r in chart.routes if r.kind == 'unknown')
-    assert route.label == 'Zepp 云端（不分设备）' and '设备标识' in route.reason
-    assert all(r.state == 'missing' for r in chart.routes if r.kind == 'account' or r.device_id == 'STRAP0002')
+    route = next(r for r in chart.routes if r.id == 'zepp:account')
+    assert route.kind == 'account' and route.state == 'available' and route.label == 'Zepp 账号'
+    assert '设备' not in route.reason and '融合' not in route.reason
+    assert next(r for r in chart.routes if r.device_id == 'STRAP0002').state == 'missing'
+    assert not any(r.kind == 'unknown' for r in chart.routes)
+    assert next(r for r in chart.routes if r.device_id == 'WATCH0001').state == 'available'
     selected = filter_chart(chart, route.id)
     assert len(selected.series) == len(selected.preview_series) == 1
     assert selected.series[0].points[0].value == 16 and selected.series[0].device_id is None
+    assert selected.series[0].source_scope == 'unknown'
     assert selected.series[0].device_label == selected.preview_series[0].device_label == route.label
     raw.chart_samples['respiratory_rate'] += [
         replace(cloud, value=30, source_field=None),
         replace(cloud, value=40, fetched_at=raw.as_of.replace(hour=1)),
     ]
     mixed = build_chart_bundle(raw, raw.day, raw.day).charts[0]
-    assert {r.label for r in mixed.routes if r.kind == 'unknown'} == {'设备归属未确认', 'Zepp 云端（不分设备）'}
+    assert {r.label for r in mixed.routes if r.kind == 'unknown'} == {'设备归属未确认'}
     assert filter_chart(mixed, route.id).series[0].points[0].value == 16
 
 

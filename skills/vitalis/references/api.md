@@ -20684,28 +20684,20 @@ Each reachable component is rendered once; `$ref` values name the headings below
 
 ```json
 {
-  "description": "A descriptive sample median, independent of account summaries and ODI.",
+  "description": "Vitalis median of the Zepp account's observed minutes, independent of ODI.",
   "properties": {
+    "contributing_device_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Contributing Device Ids",
+      "type": "array"
+    },
     "coverage_ratio": {
       "maximum": 1.0,
       "minimum": 0.0,
       "title": "Coverage Ratio",
       "type": "number"
-    },
-    "device_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "title": "Device Id"
-    },
-    "device_label": {
-      "title": "Device Label",
-      "type": "string"
     },
     "fetched_at": {
       "format": "date-time",
@@ -20758,15 +20750,19 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "title": "Source Field",
       "type": "string"
     },
-    "source_scope": {
-      "enum": [
-        "device",
-        "unknown",
-        "user_summary",
-        "user_fused"
-      ],
-      "title": "Source Scope",
-      "type": "string"
+    "source_scopes": {
+      "items": {
+        "enum": [
+          "device",
+          "unknown",
+          "user_summary",
+          "user_fused"
+        ],
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Source Scopes",
+      "type": "array"
     },
     "unit": {
       "enum": [
@@ -20797,9 +20793,8 @@ Each reachable component is rendered once; `$ref` values name the headings below
     "unit",
     "sleep_day",
     "source",
-    "source_scope",
-    "device_id",
-    "device_label",
+    "source_scopes",
+    "contributing_device_ids",
     "source_field",
     "qualification",
     "window_start",

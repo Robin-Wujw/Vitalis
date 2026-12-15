@@ -1,7 +1,5 @@
 """Chinese presentation labels for stable intelligence codes."""
 
-ZEPP_CLOUD_RESPIRATION = "Zepp 云端（不分设备）"
-
 ACTION_LABELS = {
     "TRAIN_HARD": "高负荷训练",
     "TRAIN_NORMAL": "正常训练",

@@ -7,8 +7,7 @@ from statistics import median
 from vitalis.time import local_sleep_window
 
 from .contracts import SleepWindowObservation
-from .localization import ZEPP_CLOUD_RESPIRATION
-from .profile import RawDailyProfile, SeriesPoint, report_device_labels
+from .profile import RawDailyProfile, SeriesPoint
 
 _STREAMS = {
     "spo2": ("extra.spo2", "%", 50, 100),
@@ -31,11 +30,16 @@ def _eligible(p: SeriesPoint) -> bool:
         return False
     if p.source_scope == "device":
         return bool(p.device_id)
-    # Zepp uploads one rate per minute without its local device identity.
-    # The cloud series alone does not establish an account fusion algorithm.
-    return p.metric == "respiratory_rate" and not p.device_id and p.source_scope in {
-        "unknown", "user_summary", "user_fused",
-    }
+    return not p.device_id and p.source_scope in {"unknown", "user_summary", "user_fused"}
+
+
+def _priority(p: SeriesPoint) -> int:
+    if p.source_scope in {"user_summary", "user_fused"}:
+        return 2
+    # Zepp already publishes a single respiratory value per minute on this stream.
+    if p.metric == "respiratory_rate" and p.source_scope == "unknown":
+        return 1
+    return 0
 
 
 def sleep_window_observations(raw: RawDailyProfile) -> list[SleepWindowObservation]:
@@ -57,28 +61,31 @@ def sleep_window_observations(raw: RawDailyProfile) -> list[SleepWindowObservati
         stamp = _utc(point.observed_at)
         if start <= stamp < end and stamp <= _utc(point.fetched_at) <= cutoff:
             slot = int((stamp - start).total_seconds() // 60)
-            groups[point.metric, point.source_scope, point.device_id][slot].append(point)
+            groups[point.metric][slot].append(point)
 
-    labels = report_device_labels(raw, (key for _, _, key in groups if key))
     observations = []
-    for (metric, scope, device), slots in sorted(groups.items(), key=lambda item: (
-        item[0][0] != "spo2", item[0][1], item[0][2] or "",
-    )):
-        # Count each sampled minute once. A disputed minute is not a new value.
-        samples = [max(rows, key=lambda p: _utc(p.fetched_at)) for rows in slots.values()
-                   if len({p.value for p in rows}) == 1]
-        if len(samples) < 20:
+    for metric in _STREAMS:
+        # Count each minute once, but retain provenance for all agreeing sources.
+        samples = []
+        values = []
+        for rows in groups[metric].values():
+            priority = max(map(_priority, rows))
+            selected = [p for p in rows if _priority(p) == priority]
+            if len({p.value for p in selected}) == 1:
+                values.append(selected[0].value)
+                samples.extend(selected)
+        if len(values) < 20:
             continue
-        label = labels.get(device) or (ZEPP_CLOUD_RESPIRATION if scope == "unknown" else "Zepp 账户")
         observations.append(SleepWindowObservation(
             metric=metric, unit=samples[0].unit, sleep_day=raw.day, source="zepp",
-            source_scope=scope, device_id=device, device_label=label,
+            source_scopes=sorted({p.source_scope for p in samples}),
+            contributing_device_ids=sorted({p.device_id for p in samples if p.device_id}),
             source_field=samples[0].source_field, qualification="vendor_recorded",
             window_start=start, window_end=end, window_minutes=minutes,
             first_observed_at=min(_utc(p.observed_at) for p in samples),
             observed_at=max(_utc(p.observed_at) for p in samples),
             fetched_at=max(_utc(p.fetched_at) for p in samples),
-            sample_count=len(samples), coverage_ratio=round(len(samples) / minutes, 4),
-            median=round(float(median(p.value for p in samples)), 1),
+            sample_count=len(values), coverage_ratio=round(len(values) / minutes, 4),
+            median=round(float(median(values)), 1),
         ))
     return observations

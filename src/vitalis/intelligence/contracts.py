@@ -664,15 +664,14 @@ class OxygenFeatures(BaseModel):
 
 
 class SleepWindowObservation(BaseModel):
-    """A descriptive sample median, independent of account summaries and ODI."""
+    """Vitalis median of the Zepp account's observed minutes, independent of ODI."""
 
     metric: Literal["spo2", "respiratory_rate"]
     unit: Literal["%", "brpm"]
     sleep_day: date
     source: Literal["zepp"]
-    source_scope: Literal["device", "unknown", "user_summary", "user_fused"]
-    device_id: str | None
-    device_label: str
+    source_scopes: list[Literal["device", "unknown", "user_summary", "user_fused"]] = Field(min_length=1)
+    contributing_device_ids: list[str]
     source_field: str
     qualification: Literal["vendor_recorded"]
     window_start: datetime

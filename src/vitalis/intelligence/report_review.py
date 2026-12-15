@@ -79,12 +79,14 @@ def previous_night_value(course: dict, key: str, metric: str, unit: str, current
     return None
 
 
-def _sleep_samples(features: dict) -> list[dict]:
+def _sleep_samples(features: dict, *, shown: set[str] | None = None) -> list[dict]:
     observations = (features.get("overnight_vitals") or {}).get("sleep_window_observations") or []
     rows = []
     for item in observations:
-        value, label, count = item.get("median"), item.get("device_label"), item.get("sample_count")
-        if not _numeric(value) or not label or not _valid_days(count):
+        if shown and item.get("metric") in shown:
+            continue
+        value, count = item.get("median"), item.get("sample_count")
+        if item.get("source") != "zepp" or not _numeric(value) or not _valid_days(count):
             continue
         if item.get("metric") == "spo2" and item.get("unit") == "%":
             reading = f"血氧｜{number(value)}%"
@@ -92,10 +94,10 @@ def _sleep_samples(features: dict) -> list[dict]:
             reading = f"呼吸频率｜{number(value)} 次/分"
         else:
             continue
-        rows.append(f"{reading}｜{label} · {count} 分钟有记录")
+        rows.append(f"{reading}｜{count} 分钟有记录")
     if not rows:
         return []
-    return [{"key": "display_sleep_samples", "title": "主睡时段采样中位数", "facts": rows,
+    return [{"key": "display_sleep_samples", "title": "主睡时段采样中位数 · Zepp", "facts": rows,
              "interpretation": [], "limitations": [], "display": True}]
 
 
@@ -180,7 +182,7 @@ def review_sections(features: dict, *, qualified_hrv: bool, short_streak: bool) 
     if changes:
         sections.append({"key": "display_body_change", "title": "身体状态变化", "facts": rows,
                          "interpretation": changes, "limitations": [], "display": True})
-    sections.extend(_sleep_samples(features))
+    sections.extend(_sleep_samples(features, shown=shown))
     if (recovery.get("daytime") or {}).get("summary"):
         sections.extend(daytime_review(features))
     return sections, shown

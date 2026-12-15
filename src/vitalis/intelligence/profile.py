@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 import logging
@@ -88,6 +89,7 @@ class SeriesPoint:
     fetched_at: datetime | None = None
     qualification: str | None = None
     is_daily_summary: bool = False
+    journal_record_id: str | None = None
 
     @property
     def is_daily_feature(self) -> bool:
@@ -103,7 +105,12 @@ class RawDailyProfile:
     training_history_coverage: dict = field(default_factory=dict)
     report_context: dict = field(default_factory=dict)
     series: dict[str, list[SeriesPoint]] = field(default_factory=dict)
+    # Display-only source observations stay outside the account analysis series.
+    sleep_window_samples: list[SeriesPoint] = field(default_factory=list)
     heart_rate_samples: list[SeriesPoint] = field(default_factory=list)
+    # Separate physical-device measurements, exclusively for descriptive
+    # workout recovery. Never feed account signals, readiness, or baselines.
+    workout_heart_rates: list[SeriesPoint] = field(default_factory=list)
     chart_samples: dict[str, list[SeriesPoint]] = field(default_factory=dict)
     chart_naps: dict[date, list[dict]] = field(default_factory=dict)
     chart_band_records: list[dict] = field(default_factory=list)
@@ -268,6 +275,8 @@ class ProfileLoader:
             }
             for row in workout_rows
         ]
+        if not self.shadow_inputs:
+            self._add_workout_heart_rates(raw)
         raw.running_model_baselines = self.repo.running_performance_baselines(user_id, day, cutoff)
         linked = {
             (r.linked_workout_source, r.linked_workout_id): r
@@ -734,6 +743,20 @@ class ProfileLoader:
                     qualification=row.qualification,
                 )
 
+        raw.sleep_window_samples = [p for p in raw.series.get("spo2", [])
+                                    if not p.is_daily_feature and not p.is_daily_summary]
+        # The daily respiratory summary cannot identify observations during sleep.
+        # Read only the two local days which can contain the wake-date window.
+        previous_start, _ = local_day_utc_bounds(raw.day - timedelta(days=1), raw.timezone_name)
+        for row in self.repo.metric_sample_rows(
+            raw.user_id, "respiratory_rate", max(start_at, previous_start), end_at
+        ):
+            raw.sleep_window_samples.append(SeriesPoint(
+                row.metric, row.value, row.unit, local_day(row.timestamp, raw.timezone_name),
+                row.timestamp, row.source, row.source_scope, row.device_id or None,
+                source_field=row.source_field, fetched_at=row.fetched_at, qualification=row.qualification,
+            ))
+
     def _add_energy_observations(self, raw: RawDailyProfile) -> None:
         """Materialize one canonical daily energy stream plus separate workouts."""
         from .activity import stream_priority, workout_calories_kcal
@@ -907,6 +930,21 @@ class ProfileLoader:
         inputs = getattr(self.repo, "chart_input_snapshot", None)
         if callable(inputs):
             raw.chart_inputs = inputs(raw.user_id, start, raw.day, as_of=raw.as_of, timezone_name=raw.timezone_name)
+
+    def _add_workout_heart_rates(self, raw: RawDailyProfile) -> None:
+        from .workout_recovery import recovery_window
+
+        for item in raw.workouts:
+            bounds = recovery_window(raw, item)
+            if bounds is None:
+                continue
+            start, _, end = bounds
+            for row in self.repo.workout_heart_rate_rows(raw.user_id, start, end, raw.as_of):
+                raw.workout_heart_rates.append(SeriesPoint(
+                    "heart_rate", row.value, "bpm", item["local_day"], row.timestamp, "zepp", "device", row.device_id,
+                    source_field=row.source_field or "SEC_HR", qualification="device_observed",
+                    fetched_at=row.fetched_at, journal_record_id=row.journal_record_id,
+                ))
 
     def _add_heart_rate_samples(self, raw: RawDailyProfile, start: date) -> None:
         heart_rate_start = max(start, raw.day - timedelta(days=27))
@@ -1179,6 +1217,25 @@ def _merged_interval_seconds(intervals: list[tuple[datetime, datetime]]) -> floa
         else:
             merged.append((start, end))
     return sum((end - start).total_seconds() for start, end in merged)
+
+
+def report_device_labels(raw: RawDailyProfile, identifiers: Iterable[str]) -> dict[str, str]:
+    """Keep parallel devices distinct without exposing their identifiers in text."""
+    def normalized(value):
+        return "".join(c for c in str(value).casefold() if c.isalnum())
+
+    ids = set(identifiers)
+    hidden = {normalized(key) for key in ids}
+    for row in raw.device_inventory:
+        hidden.update(normalized(k) for k in [row.get("device_id"), *(row.get("aliases") or [])] if k)
+    models = {}
+    for key in sorted(ids):
+        model = raw.device_models.get(key.upper())
+        text = normalized(model or "")
+        models[key] = model if text and not any(k and k in text for k in hidden) else "设备"
+    counts = Counter(models.values())
+    return {key: f"{label} {i}" if label == "设备" or counts[label] > 1 else label
+            for i, (key, label) in enumerate(models.items(), 1)}
 
 
 def device_label(raw: RawDailyProfile, device_id: str | None) -> str:

@@ -8,8 +8,8 @@ from .report_formatting import number
 
 DAYTIME_SECTIONS = {"display_daytime", "display_daytime_context"}
 REVIEWS_BY_PERIOD = {
-    "morning": {"display_overnight"},
-    "daily": {"display_body_change", *DAYTIME_SECTIONS},
+    "morning": {"display_overnight", "display_sleep_samples"},
+    "daily": {"display_body_change", "display_sleep_samples", *DAYTIME_SECTIONS},
     "evening": DAYTIME_SECTIONS,
 }
 REVIEW_SECTIONS = set.union(*REVIEWS_BY_PERIOD.values())
@@ -79,6 +79,26 @@ def previous_night_value(course: dict, key: str, metric: str, unit: str, current
     return None
 
 
+def _sleep_samples(features: dict) -> list[dict]:
+    observations = (features.get("overnight_vitals") or {}).get("sleep_window_observations") or []
+    rows = []
+    for item in observations:
+        value, label, count = item.get("median"), item.get("device_label"), item.get("sample_count")
+        if not _numeric(value) or not label or not _valid_days(count):
+            continue
+        if item.get("metric") == "spo2" and item.get("unit") == "%":
+            reading = f"血氧｜{number(value)}%"
+        elif item.get("metric") == "respiratory_rate" and item.get("unit") == "brpm":
+            reading = f"呼吸频率｜{number(value)} 次/分"
+        else:
+            continue
+        rows.append(f"{reading}｜{label} · {count} 分钟有记录")
+    if not rows:
+        return []
+    return [{"key": "display_sleep_samples", "title": "主睡时段采样中位数", "facts": rows,
+             "interpretation": [], "limitations": [], "display": True}]
+
+
 def morning_review(features: dict) -> list[dict]:
     """The key records already carry sleep, HRV and RHR. Keep the Zepp offset even on uneventful nights."""
     course = (features.get("recovery") or {}).get("overnight_change") or {}
@@ -92,10 +112,11 @@ def morning_review(features: dict) -> list[dict]:
             reference += f" · 前一晚 {previous:+.2f} ℃"
         rows.append(f"皮温偏差｜{current:+.2f} ℃｜{reference}")
     summary = _night_summary(course)
-    if not rows and not summary:
-        return []
-    return [{"key": "display_overnight", "title": "昨夜身体变化", "facts": rows,
-             "interpretation": [summary] if summary else [], "limitations": [], "display": True}]
+    sections = []
+    if rows or summary:
+        sections.append({"key": "display_overnight", "title": "昨夜身体变化", "facts": rows,
+                         "interpretation": [summary] if summary else [], "limitations": [], "display": True})
+    return sections + _sleep_samples(features)
 
 
 def _daytime_section(daytime: dict) -> dict | None:
@@ -159,6 +180,7 @@ def review_sections(features: dict, *, qualified_hrv: bool, short_streak: bool) 
     if changes:
         sections.append({"key": "display_body_change", "title": "身体状态变化", "facts": rows,
                          "interpretation": changes, "limitations": [], "display": True})
+    sections.extend(_sleep_samples(features))
     if (recovery.get("daytime") or {}).get("summary"):
         sections.extend(daytime_review(features))
     return sections, shown

@@ -31,6 +31,7 @@ from .report_presentation import (
     daily_presentation,
     internal_sections,
     morning_action_label,
+    workout_recovery_lines,
 )
 from .report_recorded_context import sleep_timing_lines
 from .report_review import morning_review
@@ -82,7 +83,8 @@ class MorningBriefingEngine:
             "report_context": report_context,
             **presentation,
             "summary": [],
-            "sections": [self._sleep_reading_section(payload)] + internal_sections(sections) + overnight + daily_coaching_sections(presentation_payload),
+            "sections": [self._sleep_reading_section(payload)] + internal_sections(sections) + overnight
+                        + self._late_recovery_sections(payload) + daily_coaching_sections(presentation_payload),
             "observations": [{"text": item} for item in observations],
             "key_reasons": [{"text": item} for item in reasons],
             "cautions": cautions,
@@ -276,6 +278,23 @@ class MorningBriefingEngine:
             return {}
         activity = candidate.get("activity")
         return activity if isinstance(activity, dict) and activity.get("status") == "AVAILABLE" else {}
+
+    @staticmethod
+    def _late_recovery_sections(payload: dict) -> list[dict]:
+        context = payload.get("report_context") or {}
+        updates = context.get("late_training_updates") or {}
+        if not updates.get("late_recovery"):
+            return []
+        yesterday = date.fromisoformat(date_text(payload.get("date"))) - timedelta(days=1)
+        if updates.get("date") != yesterday.isoformat():
+            return []
+        facts = []
+        for item in updates["late_recovery"]:
+            start = timestamp_text(item["started_at"], context.get("timezone"), short=True) if item.get("started_at") else ""
+            label = item.get("sport_mode_label") or "训练"
+            facts.extend(f"{start} {label} · {line}" for line in workout_recovery_lines(item))
+        return [{"key": "display_late_recovery", "title": "昨晚晚报后补齐的训练记录",
+                 "facts": facts, "interpretation": [], "limitations": [], "display": True}] if facts else []
 
     def _observed_sections(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         try:

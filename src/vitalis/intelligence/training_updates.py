@@ -12,6 +12,34 @@ _MEASURED_FIELDS = (
 )
 
 
+def _late_recovery(item: dict, previous: dict, since: datetime, until: datetime) -> list[dict]:
+    seen = {(group.get("physical_device_id") or group.get("device_id"), point["minute"])
+            for group in previous.get("heart_rate_recovery") or []
+            for point in group.get("points") or []}
+    result = []
+    for group in item.get("heart_rate_recovery") or []:
+        points = []
+        for point in group.get("points") or []:
+            if (group.get("physical_device_id") or group.get("device_id"), point["minute"]) in seen:
+                continue
+            try:
+                times = [group.get("end_fetched_at"), point.get("fetched_at")]
+                if not previous and group.get("workout_fetched_at"):
+                    times.append(group["workout_fetched_at"])
+                if group.get("pause_fetched_at"):
+                    times.append(group["pause_fetched_at"])
+                fetched = max(datetime.fromisoformat(str(t)) for t in times)
+                if since < fetched <= until:
+                    points.append(deepcopy(point))
+            except (ValueError, TypeError):
+                continue
+        if points:
+            result.append({k: group.get(k) for k in (
+                "source", "source_scope", "device_id", "device_label", "unit", "status", "end_bpm",
+            )} | {"points": points})
+    return result
+
+
 def compare_evening_training(
     *, user_id: str, day: date, as_of: datetime,
     workouts: list[dict[str, Any]], previous: dict[str, Any] | None,
@@ -39,21 +67,25 @@ def compare_evening_training(
         }
 
     before, current = records(previous["workouts"]), records(workouts)
-    changes = []
+    changes, recovery = [], []
     for key, item in sorted(current.items()):
         old = before.get(key)
+        groups = _late_recovery(item, old or {}, prior_as_of, as_of)
+        if groups:
+            recovery.append({"source": key[0], "workout_id": key[1], "started_at": item.get("started_at"),
+                             "sport_mode_label": item.get("sport_mode_label"), "heart_rate_recovery": groups})
         if old is not None and all(old.get(field) == item.get(field) for field in _MEASURED_FIELDS):
             continue
         changes.append({
             "change": "added" if old is None else "updated",
             "workout": deepcopy(item), "previous": deepcopy(old),
         })
-    if not changes:
+    if not changes and not recovery:
         return None
     return {
         "date": yesterday, "calendar_semantics": "activity_day",
         "previous_analysis_run_id": previous["analysis_run_id"],
         "previous_as_of": prior_as_of.isoformat(), "as_of": as_of.isoformat(),
         "previous_sample_count": len(before), "sample_count": len(current),
-        "coverage": "recorded_workouts_only", "items": changes,
+        "coverage": "recorded_workouts_only", "items": changes, "late_recovery": recovery,
     }

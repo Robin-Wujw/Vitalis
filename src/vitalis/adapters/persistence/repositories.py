@@ -1498,6 +1498,40 @@ class HealthRepository:
         # Never compare a truncated day or let duplicate streams grow unbounded.
         return rows if len(rows) <= 3000 else []
 
+    def workout_heart_rate_rows(
+        self, user_id: str, start: datetime, end: datetime, as_of: datetime,
+    ) -> list:
+        """Read a short indexed device window, never the interpolated workout trace."""
+        from .source_journal import SourceJournalRecord
+
+        if not timedelta(0) < end - start <= timedelta(minutes=4):
+            raise ValueError("workout recovery requires a single end-of-activity window")
+        sample, journal = orm.MetricSample, SourceJournalRecord
+        # SEC_HR was stored without a field name. Only the owning archive can
+        # distinguish these rows from other unmarked per-device observations.
+        second = and_(
+            sample.source_field.is_(None), sample.qualification.is_(None),
+            journal.stream == "dense_archive", journal.record_id.startswith("dense_archive:SEC_HR:", autoescape=True),
+            journal.fetched_at == sample.fetched_at,
+        )
+        minute = and_(sample.source_field == "ACTIVE_ORIGIN_DATA.content[3]",
+                      sample.qualification == "device_observed")
+        rows = self.db.execute(select(
+            sample.timestamp, sample.value, sample.device_id, sample.source_field,
+            sample.fetched_at, sample.journal_record_id,
+        ).select_from(sample).outerjoin(journal, and_(
+            journal.id == sample.journal_record_id, journal.user_id == sample.user_id,
+            journal.source == sample.source,
+        )).where(
+            sample.user_id == user_id, sample.metric == "heart_rate",
+            sample.timestamp.between(_naive_utc(start), _naive_utc(end)),
+            sample.source == "zepp", sample.source_scope == "device", sample.device_id != "",
+            sample.unit == "bpm", sample.value.between(25, 240),
+            sample.timestamp <= sample.fetched_at, sample.fetched_at <= _naive_utc(as_of),
+            or_(second, minute),
+        ).limit(4097)).all()
+        return rows if len(rows) <= 4096 else []
+
     def heart_rate_minute_medians(
         self, user_id: str, start: datetime, end: datetime
     ) -> list[tuple[datetime, float, str, str, str | None, str]]:

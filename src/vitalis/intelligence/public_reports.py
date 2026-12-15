@@ -698,6 +698,10 @@ def report_presentation(value: Any, kind: PublicKind) -> dict[str, Any]:
         presentation = {**presentation, "alerts": [], "suggestions": []}
     restricted = any(item.get("facts_only") or item.get("retrospective") for item in controls)
     allowed = set() if restricted else REVIEWS_BY_PERIOD.get(kind, set())
+    if restricted and kind in {"daily", "evening"}:
+        presentation = {**presentation, "training": [
+            {**workout, "recovery_facts": []} for workout in presentation.get("training") or []
+        ]}
     if restricted and kind == "morning":
         # A late delivery restriction can arrive after the full morning model
         # was saved. Its metric notes can include interpretations and comparisons.
@@ -709,6 +713,7 @@ def report_presentation(value: Any, kind: PublicKind) -> dict[str, Any]:
     return {**presentation, "sections": [
         section for section in presentation.get("sections") or []
         if (section.get("key") not in REVIEW_SECTIONS or section.get("key") in allowed)
+        and not (section.get("key") == "display_late_recovery" and (restricted or kind != "morning"))
         and not (restricted and str(section.get("key")).startswith("display_coaching_"))
     ]}
 
@@ -790,7 +795,7 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
     # never promoted wholesale to the public report.
     section_themes = {"sleep": "sleep", "daily_sleep": "sleep", "recovery": "recovery",
                       "display_recovery": "recovery", "display_activity": "activity", "display_signals": "activity",
-                      "yesterday_activity": "activity", "today_activity": "activity",
+                      "yesterday_activity": "activity", "today_activity": "activity", "display_late_recovery": "training",
                       "daily_facts": "patterns", "daily_quality": "patterns", "daily_audit": "patterns",
                       # Briefing sections retain their already-qualified prose;
                       # only the period-relevant fact groups are promoted below.
@@ -803,6 +808,8 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
         full_section_keys = {"coverage", "sleep_recovery", "training", "training_activity", "activity_feedback", "associations", "actions"}
     elif inferred == "morning" and facts_only:
         full_section_keys = {"yesterday_activity", "observed_training", "today_activity"}
+    elif inferred == "morning":
+        full_section_keys = {"display_late_recovery"}
     else:
         full_section_keys = set()
     body_changes = []
@@ -821,7 +828,7 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
         # DailyProfile audit sections are part of the complete daily snapshot;
         # briefing sections are promoted only when their period-specific public
         # facts are needed (for example evening activity and period totals).
-        if "features" in raw and key not in {"daily_facts", "daily_quality", "daily_audit"}:
+        if "features" in raw and key not in {"daily_facts", "daily_quality", "daily_audit", "display_late_recovery"}:
             continue
         if key not in {"daily_facts", "daily_quality", "daily_audit"} and key not in full_section_keys:
             continue

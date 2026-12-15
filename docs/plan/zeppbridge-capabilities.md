@@ -9,7 +9,7 @@
 ## 接下来做什么
 
 1. **训练明细按变化刷新**。Vitalis [当前调度](../../src/vitalis/adapters/zepp/sync_coordinator.py)按窗口刷新。对照[修改标记](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/normalizer/change_marks.rs)和[明细队列](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/storage/detail_refresh.rs)，先离线核对同一场的列表 `updateTime` 与最近一次完整明细所对应的版本。优先补缺和版本变动，失败退避，保留完整旧明细和用户纠错。缺标记、首次读取和定期复核仍走现有窗口。用只改一组重量、陈旧列表、部分明细、跨日和断点重启验收，统计少发的请求数与漏更数。只能缩短正式同步，不能加速设备上传。
-2. **运动后心率回落**。复用已存的训练样本与全天心率。参考[结束后读数](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/storage/queries.rs#L419-L490)，取结束前 30 秒内最后一个有效训练心率，分别减去结束后第 1、2、3 分钟附近的同设备读数。上游允许偏差 45 秒，需先按本地采样间隔验证。保留实际偏差、来源、覆盖和缺项，禁止混合两台设备或一个样本多次配对。用暂停、跨午夜、重叠训练、混合设备和稀疏采样测试。先作为描述性变化，不能冒充手表恢复测试或参与处方。
+2. **核对运动后心率回落的到达时间**。按[设备采样规则](../data-contracts.md#设备归属与账户汇总)分别核对晚报截止时可用的同设备配对和后续同步补齐的配对，验证归档到达时机、短窗查询成本及真实晚报可读性。不能以事后补齐推断原推送的实际覆盖。
 3. **任意两段时间对比和周心率分区**。参考[两窗口](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/insight/analysis/periods.rs)与[心率区间](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/insight/analysis/zones.rs)。共用 Vitalis 已有的训练统计和[月报口径](monthly-comparison-consistency.md)，按同源、同单位和同一种日界比较，分别列出两侧日期、样本数、有效日和覆盖率。周分区按时间差累计，长间断留空，保留分区模型版本。验收窗口不等长、同名多来源、设备切换、缺一周和分区边界。
 
 ## Zepp 接口差异
@@ -17,7 +17,6 @@
 | 候选 | 可以补什么 | 首次验证与限制 |
 | --- | --- | --- |
 | [饮食事件](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/fetcher/wellness.rs#L127-L141) | `GET /v2/users/me/events` 取 `eventType=Food`，按餐展示营养记录。 | 省略 `subType`，当前常规客户端会带上它。先用合成请求核对参数和[逐餐解析](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/normalizer/food.rs)，再看地区与账号是否有数据。按修订处理跨窗重复、删除和缺项，不把空响应当未进食。 |
-| [睡眠手记](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/connectors/zepp/mod.rs#L831-L843) | `GET /v1/user/manualData.json` 的 `type=sleep`，按睡眠结束日接入睡前标签和晨起心情。 | 可能忽略日期并返回全部历史。需要专用连接器、明确采集范围和体积限制，不放宽通用原始请求的身份校验。与 Vitalis 用户反馈分开，不作醒来证明。 |
 | [血压候选](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/connectors/zepp/mod.rs#L415-L441) | `GET /users/me/bloodPressure` 的日期参数，以及 `/v2/users/me/events` 的 `blood_pressure/real_data`。 | 上游也未核实有读数的账号。先验证区域、同次成对读数、单位、来源和本地日期边界。默认不采集，不以空页判定设备能力。 |
 | [设备型号目录](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/connectors/zepp/mod.rs#L372-L383) | `GET /device/settings/meta` 按 `deviceSources` 查询历史训练中已解绑的型号。 | 型号码只能补型号，不能据此关联个人设备、样本或融合结果。核对未知编号和多台同型号。 |
 | [力量动作目录](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/connectors/zepp/mod.rs#L545-L566) | 按语言和版本核对现有静态动作表。 | 先做版本差异审计。子集、空表和名称变化不能覆盖[已核验映射](strength-muscle-mapping.md)或用户纠错。 |
@@ -35,6 +34,8 @@
 | API 和智能体 | 参考[增量查询](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/local_api/v1.rs)、[授权范围](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/access/mod.rs)和[写入审计](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/storage/mcp_writes.rs)。为现有 API 增补变更游标、删除标记、按流区分空响应与解析无产物，验证跨用户隔离、游标重放和字段授权。Skill 和 Hermes 继续使用同一 API。 |
 
 ## 暂不照搬的判断
+
+- 用户没有记录睡前日志和晨起心情，不接入睡眠手记接口。
 
 - [云端探测](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/sync/probe.rs)可区分最新心率是否推进及证据不足。Vitalis 的账户汇总能独立更新，心率未变时仍需查汇总。上游同样通过手机上传，未找到强制远程唤醒手表的实现。真实时延继续由[晨报验证](wake-triggered-morning.md)跟踪。
 - [小时步数](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/storage/hourly_steps.rs)读取固定字节布局。本账号尚未通过[日总量与分段核验](zepp-opaque-decoding.md)，不启用该算法，也不拿原始睡眠模式判断离床。

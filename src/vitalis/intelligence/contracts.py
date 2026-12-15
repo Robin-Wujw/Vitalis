@@ -663,6 +663,29 @@ class OxygenFeatures(BaseModel):
     limitation_labels: list[str] = Field(default_factory=list)
 
 
+class SleepWindowObservation(BaseModel):
+    """A descriptive sample median, independent of account summaries and ODI."""
+
+    metric: Literal["spo2", "respiratory_rate"]
+    unit: Literal["%", "brpm"]
+    sleep_day: date
+    source: Literal["zepp"]
+    source_scope: Literal["device", "unknown", "user_summary", "user_fused"]
+    device_id: str | None
+    device_label: str
+    source_field: str
+    qualification: Literal["vendor_recorded"]
+    window_start: datetime
+    window_end: datetime
+    window_minutes: int = Field(gt=0)
+    first_observed_at: datetime
+    observed_at: datetime
+    fetched_at: datetime
+    sample_count: int = Field(gt=0)
+    coverage_ratio: float = Field(ge=0, le=1)
+    median: float = Field(allow_inf_nan=False)
+
+
 class OvernightVitalsFeatures(BaseModel):
     status: Availability
     status_label: str = ""
@@ -670,6 +693,7 @@ class OvernightVitalsFeatures(BaseModel):
     respiratory_rate_deviation: Deviation | None = None
     skin_temperature_delta_c: float | None = None
     oxygen: OxygenFeatures
+    sleep_window_observations: list[SleepWindowObservation] = Field(default_factory=list)
     outlier_labels: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     limitation_labels: list[str] = Field(default_factory=list)
@@ -741,6 +765,7 @@ class WorkoutFeature(BaseModel):
     heart_rate_max_bpm: int | None = Field(default=None, ge=1)
     detail_available: bool = False
     session_rpe: WorkoutRpe | None = None
+    heart_rate_recovery: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class RunningHeartRateZone(BaseModel):
@@ -2106,6 +2131,7 @@ class ReportWorkout(BaseModel):
     started_at: datetime | None = None
     duration_minutes: float | None = Field(default=None, ge=0)
     facts: list[str] = Field(default_factory=list)
+    recovery_facts: list[str] = Field(default_factory=list)
     exercises: list[ReportExercise] = Field(default_factory=list)
 
 

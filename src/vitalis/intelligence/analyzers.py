@@ -11,6 +11,7 @@ from .activity import workout_calories_kcal, workout_distance_km
 from .baseline import BaselineEngine, daily_stream_values
 from .weekly_load import weekly_load_plan
 from .workout_effort import workout_rpe
+from .workout_recovery import workout_heart_rate_recovery
 from .training_day_summary import training_day_summaries
 from .contracts import (
     Availability,
@@ -887,6 +888,8 @@ class OvernightVitalsAnalyzer:
         limitations = []
         if respiratory is not None and respiratory_deviation is None:
             limitations.append("respiratory_rate_baseline_insufficient")
+        from .sleep_window import sleep_window_observations
+
         return OvernightVitalsFeatures(
             status=(Availability.AVAILABLE if available else Availability.INSUFFICIENT_DATA),
             status_label=AVAILABILITY_LABELS[
@@ -899,6 +902,7 @@ class OvernightVitalsAnalyzer:
                 round(temperature, 2) if temperature is not None else None
             ),
             oxygen=oxygen,
+            sleep_window_observations=sleep_window_observations(raw),
             outlier_labels=outliers,
             limitations=limitations,
             limitation_labels=labels(limitations, LIMITATION_LABELS),
@@ -1193,6 +1197,7 @@ class TrainingAnalyzer:
                 heart_rate_max_bpm=int(data.get("heart_rate_max", 0) or 0) or None,
                 detail_available=bool(workout.get("detail_available")),
                 session_rpe=workout_rpe(raw, workout),
+                heart_rate_recovery=workout_heart_rate_recovery(raw, workout),
             ))
         limitations = ["training_load_is_vendor_derived"]
         if reference is None:

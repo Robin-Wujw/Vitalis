@@ -14350,6 +14350,13 @@ Each reachable component is rendered once; `$ref` values name the headings below
       ],
       "title": "Skin Temperature Delta C"
     },
+    "sleep_window_observations": {
+      "items": {
+        "$ref": "#/components/schemas/SleepWindowObservation"
+      },
+      "title": "Sleep Window Observations",
+      "type": "array"
+    },
     "status": {
       "$ref": "#/components/schemas/Availability"
     },
@@ -18613,6 +18620,13 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "title": "Facts",
       "type": "array"
     },
+    "recovery_facts": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Recovery Facts",
+      "type": "array"
+    },
     "source": {
       "anyOf": [
         {
@@ -20663,6 +20677,143 @@ Each reachable component is rendered once; `$ref` values name the headings below
   ],
   "title": "SleepState",
   "type": "string"
+}
+```
+
+### #/components/schemas/SleepWindowObservation
+
+```json
+{
+  "description": "A descriptive sample median, independent of account summaries and ODI.",
+  "properties": {
+    "coverage_ratio": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Coverage Ratio",
+      "type": "number"
+    },
+    "device_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Device Id"
+    },
+    "device_label": {
+      "title": "Device Label",
+      "type": "string"
+    },
+    "fetched_at": {
+      "format": "date-time",
+      "title": "Fetched At",
+      "type": "string"
+    },
+    "first_observed_at": {
+      "format": "date-time",
+      "title": "First Observed At",
+      "type": "string"
+    },
+    "median": {
+      "title": "Median",
+      "type": "number"
+    },
+    "metric": {
+      "enum": [
+        "spo2",
+        "respiratory_rate"
+      ],
+      "title": "Metric",
+      "type": "string"
+    },
+    "observed_at": {
+      "format": "date-time",
+      "title": "Observed At",
+      "type": "string"
+    },
+    "qualification": {
+      "const": "vendor_recorded",
+      "title": "Qualification",
+      "type": "string"
+    },
+    "sample_count": {
+      "exclusiveMinimum": 0.0,
+      "title": "Sample Count",
+      "type": "integer"
+    },
+    "sleep_day": {
+      "format": "date",
+      "title": "Sleep Day",
+      "type": "string"
+    },
+    "source": {
+      "const": "zepp",
+      "title": "Source",
+      "type": "string"
+    },
+    "source_field": {
+      "title": "Source Field",
+      "type": "string"
+    },
+    "source_scope": {
+      "enum": [
+        "device",
+        "unknown",
+        "user_summary",
+        "user_fused"
+      ],
+      "title": "Source Scope",
+      "type": "string"
+    },
+    "unit": {
+      "enum": [
+        "%",
+        "brpm"
+      ],
+      "title": "Unit",
+      "type": "string"
+    },
+    "window_end": {
+      "format": "date-time",
+      "title": "Window End",
+      "type": "string"
+    },
+    "window_minutes": {
+      "exclusiveMinimum": 0.0,
+      "title": "Window Minutes",
+      "type": "integer"
+    },
+    "window_start": {
+      "format": "date-time",
+      "title": "Window Start",
+      "type": "string"
+    }
+  },
+  "required": [
+    "metric",
+    "unit",
+    "sleep_day",
+    "source",
+    "source_scope",
+    "device_id",
+    "device_label",
+    "source_field",
+    "qualification",
+    "window_start",
+    "window_end",
+    "window_minutes",
+    "first_observed_at",
+    "observed_at",
+    "fetched_at",
+    "sample_count",
+    "coverage_ratio",
+    "median"
+  ],
+  "title": "SleepWindowObservation",
+  "type": "object"
 }
 ```
 
@@ -27470,6 +27621,14 @@ Each reachable component is rendered once; `$ref` values name the headings below
         }
       ],
       "title": "Heart Rate Max Bpm"
+    },
+    "heart_rate_recovery": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Heart Rate Recovery",
+      "type": "array"
     },
     "moving_time_seconds": {
       "anyOf": [

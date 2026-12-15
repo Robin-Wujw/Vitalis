@@ -101,6 +101,40 @@ def test_training_comparison_keeps_source_identity_and_measured_changes_only():
     assert _comparison([], [_workout(workout_id="")]) is None
 
 
+def test_only_newly_covered_minutes_are_attached_to_yesterdays_training_in_the_morning():
+    from tests.test_report_content import synthetic_daily_fixture
+
+    early = {"minute": 1, "drop_bpm": 12, "elapsed_seconds": 60, "offset_seconds": 0,
+             "fetched_at": EVENING.isoformat()}
+    late = {**early, "minute": 2, "elapsed_seconds": 120, "drop_bpm": 23, "fetched_at": MORNING.isoformat()}
+    group = {"source": "zepp", "source_scope": "device", "unit": "bpm", "device_id": "synthetic",
+             "device_label": "腕表", "end_bpm": 150, "end_fetched_at": EVENING.isoformat(),
+             "status": "PARTIAL", "points": [early]}
+    old = _workout(heart_rate_recovery=[group])
+    new = _workout(heart_rate_recovery=[{**group, "points": [early, late]}])
+    change = _comparison([old], [new])
+    assert change and not change["items"] and change["late_recovery"]
+    assert _comparison([new], [new]) is None and _comparison([_workout()], [old]) is None
+    assert _comparison([old], [new], user_id="other") is None
+    switched = _workout(heart_rate_recovery=[{
+        **group, "device_id": "other-alias", "physical_device_id": "synthetic",
+        "points": [{**early, "fetched_at": MORNING.isoformat()}],
+    }])
+    assert _comparison([old], [switched]) is None
+    incoming = _workout(heart_rate_recovery=[{**group, "workout_fetched_at": MORNING.isoformat()}])
+    assert _comparison([], [incoming])["late_recovery"]
+    raw = synthetic_daily_fixture("complete")
+    raw["date"] = "2026-10-18"
+    raw["features"]["training"]["recent_workouts"] = [new]
+    raw["report_context"]["late_training_updates"] = change
+    report = MorningBriefingEngine().build_payload(raw)
+    for fmt in ("markdown", "html"):
+        text = render_report(report, fmt).content
+        assert "昨晚晚报后补齐" in text and "2 分钟后下降 23" in text
+        assert "1 分钟后下降 12" not in text and "较昨晚晚报更新" not in text
+        assert "2 分钟后下降 23" not in render_report({**report, "delivery_metadata": {"facts_only": True}}, fmt).content
+
+
 def test_updated_training_notice_preserves_new_value_without_claiming_a_new_session():
     from tests.test_report_content import synthetic_daily_fixture
 

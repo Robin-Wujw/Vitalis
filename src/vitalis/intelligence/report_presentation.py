@@ -753,6 +753,28 @@ def _workout_projection(item: dict[str, Any], *, facts: list[str] | None = None,
     return {"source": item.get("source"), "workout_id": item.get("workout_id"), "title": _workout_title(item), "date": workout_date, "started_at": item.get("started_at"), "duration_minutes": _number(item.get("duration_minutes")), "facts": unique(facts or []), "exercises": exercises or []}
 
 
+def workout_recovery_lines(workout: dict) -> list[str]:
+    lines = []
+    for group in workout.get("heart_rate_recovery") or []:
+        label, end = group.get("device_label"), group.get("end_bpm")
+        if (group.get("source") != "zepp" or group.get("source_scope") != "device" or not label
+                or not group.get("device_id") or group.get("unit") != "bpm"
+                or group.get("status") not in {"AVAILABLE", "PARTIAL"} or _number(end) is None):
+            continue
+        changes = []
+        for point in group.get("points") or []:
+            drop, elapsed = _number(point.get("drop_bpm")), _number(point.get("elapsed_seconds"))
+            minute = point.get("minute")
+            if drop is None or elapsed is None or minute not in (1, 2, 3):
+                continue
+            timing = f"{minute} 分钟" if point.get("offset_seconds") == 0 else f"{number(elapsed)} 秒"
+            change = "持平" if drop == 0 else f"{'下降' if drop > 0 else '上升'} {number(abs(drop))}"
+            changes.append(f"{timing}后{change}")
+        if changes:
+            lines.append(f"运动后心率 · {label}｜末段 {number(end)} 次/分，" + "，".join(changes))
+    return lines
+
+
 def _training_projection(payload: dict[str, Any]) -> list[dict[str, Any]]:
     training = (payload.get("features") or {}).get("training") or {}
     target = payload.get("date")
@@ -783,6 +805,7 @@ def _training_projection(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 exercises = _strength_exercises(matched)
         projected = _workout_projection(workout, facts=facts, exercises=exercises)
         if projected is not None:
+            projected["recovery_facts"] = workout_recovery_lines(workout)
             output.append(projected)
     for item in specialists:
         if id(item) in consumed:
@@ -1231,6 +1254,7 @@ def daily_presentation(payload: Any, *, kind: Literal["daily", "morning", "eveni
     training_summary = next((item for item in (((raw.get("features") or {}).get("training") or {}).get("day_summaries") or []) if _same_day(item.get("date"), raw.get("date"))), None)
     if facts_only:
         for workout in training:
+            workout["recovery_facts"] = []
             for exercise in workout.get("exercises") or []:
                 exercise["comparison"] = None
                 exercise["reference_date"] = None

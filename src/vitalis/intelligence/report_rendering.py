@@ -304,6 +304,8 @@ def _workout_units(workout: dict[str, Any], zone: str, *, facts_only: bool) -> l
         info.append(_value(workout["duration_minutes"], "min"))
     summary = [("note", " · ".join(part for part in info if part))]
     summary.extend(("row", str(item)) for item in facts)
+    if not facts_only:
+        summary.extend(("row", line) for line in workout.get("recovery_facts") or [])
     units = [(_UNIT_RANKS["fact"], summary)]
     for exercise in workout.get("exercises") or []:
         items = [("strong", str(exercise.get("name") or "未识别动作"))]

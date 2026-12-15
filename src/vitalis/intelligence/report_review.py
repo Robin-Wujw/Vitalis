@@ -6,11 +6,26 @@ from math import isfinite
 from .report_formatting import number
 
 
-REVIEW_SECTIONS = {"display_body_change", "display_daytime", "display_daytime_context"}
+DAYTIME_SECTIONS = {"display_daytime", "display_daytime_context"}
+REVIEWS_BY_PERIOD = {
+    "morning": {"display_overnight"},
+    "daily": {"display_body_change", *DAYTIME_SECTIONS},
+    "evening": DAYTIME_SECTIONS,
+}
+REVIEW_SECTIONS = set.union(*REVIEWS_BY_PERIOD.values())
 
 
 def _numeric(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
+
+
+def _night_values(item: dict, metric: str, unit: str) -> list:
+    values = item.get("values")
+    if (item.get("status") != "AVAILABLE" or item.get("unit") != unit or item.get("metric") != metric
+            or not isinstance(values, list) or len(values) != 3 or not all(map(_numeric, values))
+            or not _numeric(item.get("baseline")) or not _valid_days(item.get("reference_days"))):
+        return []
+    return values
 
 
 def _night_rows(course: dict, hrv: dict, qualified_hrv: bool) -> tuple[list[str], set[str]]:
@@ -24,10 +39,8 @@ def _night_rows(course: dict, hrv: dict, qualified_hrv: bool) -> tuple[list[str]
         ("respiratory_rate", "respiratory_rate", "brpm", "呼吸频率", "次/分"),
     ):
         item = evidence.get(key) or {}
-        values = item.get("values") or []
-        if (item.get("status") != "AVAILABLE" or item.get("unit") != unit or item.get("metric") != metric
-                or not isinstance(values, list) or len(values) != 3 or not all(map(_numeric, values))
-                or not _numeric(item.get("baseline")) or not _valid_days(item.get("reference_days"))):
+        values = _night_values(item, metric, unit)
+        if not values:
             continue
         previous, current = values[-2:]
         if key == "hrv" and (not qualified_hrv or hrv.get("preferred_metric") != metric or current != hrv.get("value_ms")):
@@ -48,6 +61,41 @@ def _night_rows(course: dict, hrv: dict, qualified_hrv: bool) -> tuple[list[str]
 
 def _valid_days(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _night_summary(course: dict) -> str:
+    summary = course.get("summary") or ""
+    if course.get("state") == "WORSENING" and course.get("farther") == ["皮温偏差"]:
+        return summary.replace("与前一晚相比，皮温偏差偏离加大", "昨夜皮温比前一晚更偏离平时")
+    return summary
+
+
+def previous_night_value(course: dict, key: str, metric: str, unit: str, current: float) -> float | None:
+    item = (course.get("evidence") or {}).get(key) or {}
+    values = _night_values(item, metric, unit)
+    if (values and item.get("source") == "zepp" and item.get("source_scope") == "user_summary"
+            and not item.get("device_id") and values[-1] == current):
+        return values[-2]
+    return None
+
+
+def morning_review(features: dict) -> list[dict]:
+    """The key records already carry sleep, HRV and RHR. Keep the Zepp offset even on uneventful nights."""
+    course = (features.get("recovery") or {}).get("overnight_change") or {}
+    vitals = features.get("overnight_vitals") or {}
+    current = vitals.get("skin_temperature_delta_c")
+    rows = []
+    if vitals.get("status") == "AVAILABLE" and _numeric(current):
+        previous = previous_night_value(course, "skin_temperature_delta", "skin_temp_delta", "C", current)
+        reference = "相对设备基线"
+        if previous is not None:
+            reference += f" · 前一晚 {previous:+.2f} ℃"
+        rows.append(f"皮温偏差｜{current:+.2f} ℃｜{reference}")
+    summary = _night_summary(course)
+    if not rows and not summary:
+        return []
+    return [{"key": "display_overnight", "title": "昨夜身体变化", "facts": rows,
+             "interpretation": [summary] if summary else [], "limitations": [], "display": True}]
 
 
 def _daytime_section(daytime: dict) -> dict | None:
@@ -86,28 +134,31 @@ def _daytime_section(daytime: dict) -> dict | None:
             "facts": rows, "interpretation": [], "limitations": limits, "display": True}
 
 
+def daytime_review(features: dict) -> list[dict]:
+    """Even a quiet evening can have comparable, completed daytime windows."""
+    daytime = (features.get("recovery") or {}).get("daytime") or {}
+    if "windows" not in daytime and daytime.get("summary") and daytime.get("status") in {None, "AVAILABLE"}:
+        return [{"key": "display_daytime", "title": "日间变化", "facts": [],
+                 "interpretation": [daytime["summary"]], "limitations": [], "display": True}]
+    day = _daytime_section(daytime)
+    return [day] if day else []
+
+
 def review_sections(features: dict, *, qualified_hrv: bool, short_streak: bool) -> tuple[list[dict], set[str]]:
     recovery = features.get("recovery") or {}
     course = recovery.get("overnight_change") or {}
-    daytime = recovery.get("daytime") or {}
     sections, shown, rows, changes = [], set(), [], []
     if course.get("summary"):
-        summary = course["summary"]
-        if course.get("state") == "WORSENING" and course.get("farther") == ["皮温偏差"]:
-            summary = summary.replace("与前一晚相比，皮温偏差偏离加大", "昨夜皮温比前一晚更偏离平时")
-        changes.append(summary)
+        changes.append(_night_summary(course))
         rows, shown = _night_rows(course, features.get("hrv") or {}, qualified_hrv)
     if not short_streak and "SLEEP_SHORT_DURATION" in (recovery.get("negative_signals") or []):
         sleep = features.get("sleep") or {}
         if _numeric(sleep.get("duration_minutes")) and sleep.get("status") in {None, "AVAILABLE"}:
             near = (sleep.get("duration_deviation") or {}).get("direction") == "near"
             changes.append("睡眠时长接近平时，但仍不足 7 小时。" if near else "昨夜睡眠不足 7 小时。")
-    day = _daytime_section(daytime) if daytime.get("summary") else None
-    if "windows" not in daytime and daytime.get("summary") and daytime.get("status") in {None, "AVAILABLE"}:
-        changes.append(daytime["summary"])
     if changes:
         sections.append({"key": "display_body_change", "title": "身体状态变化", "facts": rows,
                          "interpretation": changes, "limitations": [], "display": True})
-    if day:
-        sections.append(day)
+    if (recovery.get("daytime") or {}).get("summary"):
+        sections.extend(daytime_review(features))
     return sections, shown

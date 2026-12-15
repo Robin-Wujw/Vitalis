@@ -57,11 +57,23 @@ def test_a_new_adverse_metric_prevents_claiming_overall_improvement(previous):
     assert change["state"] == "MIXED"
     assert "HRV 比前一晚更低" in change["summary"]
     assert "新出现" not in change["summary"]
-    for model in (report, EveningBriefingEngine().build(report)):
+    for model in (report, MorningBriefingEngine().build(report)):
         for fmt in ("markdown", "html"):
             text = render_report(model, fmt).content
             assert "HRV 比前一晚更低" in text
             assert f"前一晚 {previous} 毫秒" in text
+    evening = EveningBriefingEngine().build(report)
+    for fmt in ("markdown", "html"):
+        text = render_report(evening, fmt).content
+        assert "HRV 比前一晚更低" not in text and f"前一晚 {previous} 毫秒" not in text
+
+    for flag in ("facts_only", "retrospective"):
+        saved = MorningBriefingEngine().build(report).model_dump(mode="json")
+        saved["delivery_metadata"] = {flag: True}
+        for fmt in ("markdown", "html"):
+            text = render_report(saved, fmt).content
+            assert "HRV 比前一晚更低" not in text and f"前一晚 {previous} 毫秒" not in text
+            assert "今天安排" not in text and "主要安排" not in text
 
 
 def test_missing_yesterday_cannot_hide_a_low_hrv_today():
@@ -115,24 +127,28 @@ def test_no_resolution_from_an_isolated_hrv_spike_or_an_active_self_report():
     result = run(raw, feedback(behavior_tags=["illness"]))
     assert result.decision.action == "REST"
     assert "仍以" in result.features.recovery.overnight_change["summary"]
-    assert "恢复正常" not in render_report(EveningBriefingEngine().build(result)).content
+    for model in (result, MorningBriefingEngine().build(result), EveningBriefingEngine().build(result)):
+        assert "恢复正常" not in render_report(model).content
     assert not run(nights(BASE, BASE, BASE)).features.recovery.overnight_change["summary"]
 
 
 @pytest.mark.parametrize("template", ["html", "markdown"])
-def test_evening_and_daily_present_the_same_saved_change_and_daytime_context(template):
+def test_morning_and_evening_show_their_own_part_of_the_daily_review(template):
     result = run(nights(MILD, HIGH, BASE))
     saved = result.model_dump(mode="json")
     recovery = saved["features"]["recovery"]
     summary = recovery["overnight_change"]["summary"]
     note = "下午心率偏高，日常活动也会影响心率。"
     recovery["daytime"] = {"status": "AVAILABLE", "summary": note}
-    evening = EveningBriefingEngine().build(saved)
-    for report in (evening, saved):
+    for report, nights_shown, days_shown in (
+        (saved, 1, 1),
+        (MorningBriefingEngine().build(saved), 1, 0),
+        (EveningBriefingEngine().build(saved), 0, 1),
+    ):
         body = render_report(report, template).content
-        assert body.count(summary) == 1 and body.count(note) == 1
-    for report in (MorningBriefingEngine().build(saved),
-                   EveningBriefingEngine().build(saved, {"facts_only": True})):
-        body = render_report(report, template).content
+        assert body.count(summary) == nights_shown and body.count(note) == days_shown
+    for engine in (MorningBriefingEngine(), EveningBriefingEngine()):
+        body = render_report(engine.build(saved, {"facts_only": True}), template).content
         assert summary not in body and note not in body
-    assert note not in str(daily_display_sections(saved, facts_only=True))
+    facts_only = str(daily_display_sections(saved, facts_only=True))
+    assert note not in facts_only and summary not in facts_only

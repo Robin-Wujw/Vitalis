@@ -176,7 +176,9 @@ def test_marked_load_increase_gets_one_short_rest_reminder(kind):
     payload = _payload()
     _spike(payload)
     lines = reader_briefing_summary(payload, kind=kind)
-    assert lines[1] == "最近加量比较快，累了就适当休息。"
+    assert len(lines) == (2 if kind == "morning" else 1)
+    assert lines[-1] == "最近加量比较快，累了就适当休息。"
+    assert ("HRV 高于个人参照" in "".join(lines)) == (kind == "morning")
     for jargon in ("不等于已经疲劳", "若", "次晨计划", "热身正常", "减量或停止要求", "旧摘要"):
         assert jargon not in "".join(lines)
 
@@ -184,15 +186,33 @@ def test_marked_load_increase_gets_one_short_rest_reminder(kind):
 @pytest.mark.parametrize("kind", ["morning", "evening"])
 def test_normal_or_unverified_load_does_not_append_routine_advice(kind):
     payload = _payload()
-    assert len(reader_briefing_summary(payload, kind=kind)) == 1
+    lines = reader_briefing_summary(payload, kind=kind)
+    if kind == "morning":
+        assert len(lines) == 1 and "HRV 高于个人参照" in lines[0]
+    else:
+        assert lines == []
     payload["features"]["training"].update(load_state="INSUFFICIENT_DATA", load_7d_change_percent=999)
-    assert len(reader_briefing_summary(payload, kind=kind)) == 1
+    assert reader_briefing_summary(payload, kind=kind) == lines
 
 
-def test_high_load_rest_reminder_uses_saved_state_not_new_thresholds():
+def test_evening_omits_overnight_gaps_without_hiding_a_training_history_gap():
+    payload = _payload()
+    payload["features"]["hrv"]["corroboration_status"] = "conflicting"
+    payload["features"]["sleep"].update(status="INSUFFICIENT_DATA", duration_minutes=None)
+    assert reader_briefing_summary(payload, kind="evening") == []
+    payload["features"]["training"]["history_coverage"] = {"prior_7d_verified": False}
+    text = _text(payload, kind="evening")
+    assert "此前 7 天训练记录尚未查全" in text
+    assert "HRV" not in text and "睡眠" not in text
+
+
+@pytest.mark.parametrize("kind", ["morning", "evening"])
+def test_high_load_rest_reminder_uses_saved_state_not_new_thresholds(kind):
     payload = _payload()
     payload["features"]["training"]["load_state"] = "ELEVATED"
-    assert reader_briefing_summary(payload)[1] == "最近练得比较多，累了就适当休息。"
+    lines = reader_briefing_summary(payload, kind=kind)
+    assert len(lines) == (2 if kind == "morning" else 1)
+    assert lines[-1] == "最近练得比较多，累了就适当休息。"
 
 
 @pytest.mark.parametrize("restriction", ["REST", "LIMITED", "PRIMARY_REST", "RECOVERY"])
@@ -215,7 +235,9 @@ def test_rest_or_medical_restriction_wins_over_favorable_load_branch(restriction
     assert "若无明显疲劳且热身正常" not in text
     assert "可加量" not in text and "可以高强度" not in text
     assert "累了就适当休息" not in text  # Specific limits take precedence over optional rest.
-    assert len(reader_briefing_summary(payload, kind=kind)[1]) <= 45
+    lines = reader_briefing_summary(payload, kind=kind)
+    assert len(lines) == (2 if kind == "morning" else 1)
+    assert len(lines[-1]) <= 45
 
 
 def test_evening_never_reuses_today_plan_as_tomorrow_permission():
@@ -238,14 +260,15 @@ def test_no_plan_means_no_permission_to_continue_training():
 
 
 @pytest.mark.parametrize("mode", ["argument", "top_level", "metadata"])
-def test_facts_only_never_contains_interpretation_or_advice(mode):
+@pytest.mark.parametrize("kind", ["morning", "evening"])
+def test_facts_only_never_contains_interpretation_or_advice(mode, kind):
     payload = _payload()
     _spike(payload)
     if mode == "top_level":
         payload["facts_only"] = True
     elif mode == "metadata":
         payload["report_context"]["delivery_metadata"] = {"facts_only": True}
-    assert reader_briefing_summary(payload, facts_only=mode == "argument") == []
+    assert reader_briefing_summary(payload, kind=kind, facts_only=mode == "argument") == []
 
 
 def test_improving_load_event_is_not_presented_as_a_new_increase():

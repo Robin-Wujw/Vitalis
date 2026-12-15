@@ -94,6 +94,13 @@ def test_registry_covers_existing_parser_metrics_and_declares_policy():
     assert "training_status" not in SIGNAL_REGISTRY
 
 
+def test_briefing_channels_match_sleep_days_and_daily_activity_goals():
+    for metric in ("skin_temp_delta", "sleep_hrv", "sleep_rhr", "sleep_duration", "skin_temp_readiness"):
+        assert set(SIGNAL_REGISTRY[metric].visible_channels) == {"morning", "api", "hermes"}
+    for metric in ("step_goal", "active_minutes_goal", "vendor_burning_minutes"):
+        assert set(SIGNAL_REGISTRY[metric].visible_channels) == {"evening", "api", "hermes"}
+
+
 def test_registry_includes_all_normalized_workout_detail_metrics():
     # Parser output is split between daily/profile streams and workout detail;
     # both must have an explicit qualification policy before public exposure.

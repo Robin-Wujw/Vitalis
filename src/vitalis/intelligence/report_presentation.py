@@ -9,7 +9,7 @@ import re
 from collections.abc import Iterable
 from datetime import date, datetime
 from math import isfinite
-from typing import Any
+from typing import Any, Literal
 
 from .localization import ACTION_LABELS, DRIVER_LABELS
 from .period_activity import comparison_gate
@@ -26,7 +26,8 @@ from .report_formatting import (
     unique,
     value_with_unit,
 )
-from .report_review import review_sections
+from .report_recorded_context import recorded_context_sections
+from .report_review import daytime_review, previous_night_value, review_sections
 from .report_summary import (
     BODY_EVENTS,
     body_notice_metrics,
@@ -291,7 +292,24 @@ def _readiness_detail(payload: dict, recovery: dict, score: int, charge: str | N
     return "；".join(parts)
 
 
-def _daily_metrics(payload: dict[str, Any], *, morning: bool, facts_only: bool = False) -> list[dict[str, Any]]:
+def _evening_goal(payload: dict, key: str, unit: str) -> dict | None:
+    """Only show progress already paired by the recorded-context analyzer."""
+    context = (payload.get("features") or {}).get("recorded_context") or {}
+    candidates = []
+    for item in context.get("goals") or []:
+        if item.get("metric") != key or item.get("unit") != unit or not _same_day(item.get("latest_day"), payload.get("date")):
+            continue
+        target, actual = _number(item.get("latest_value")), _number(item.get("actual_value"))
+        if target is None or actual is None or not isfinite(target) or not isfinite(actual) or target <= 0 or actual < 0:
+            continue
+        sources = (item.get("provenance") or {}, item.get("actual_provenance") or {})
+        if any(p.get("source") != "zepp" or p.get("source_scope") not in {"user_fused", "user_summary"} for p in sources):
+            continue
+        candidates.append(item)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _daily_metrics(payload: dict[str, Any], *, kind: str, facts_only: bool = False) -> list[dict[str, Any]]:
     features = payload.get("features") or {}
     sleep = features.get("sleep") or {}
     hrv = features.get("hrv") or {}
@@ -300,28 +318,29 @@ def _daily_metrics(payload: dict[str, Any], *, morning: bool, facts_only: bool =
     target = payload.get("date")
     output: list[dict[str, Any]] = []
 
-    sleep_value = _number(sleep.get("duration_minutes"))
-    detail = None
-    if sleep_value is not None:
-        parts = []
-        if sleep.get("bedtime"):
-            parts.append(f"入睡 {str(sleep['bedtime'])[:5]}")
-        if sleep.get("wake_time"):
-            parts.append(f"醒来 {str(sleep['wake_time'])[:5]}")
-        detail = "；".join(parts) or None
-    output.append(_metric(
-        "sleep", "睡眠时长", sleep_value, "min", digits=0,
-        comparison=_deviation_comparison(sleep.get("duration_deviation"), payload) if sleep_value is not None else None,
-        detail=detail,
-        gap=None if sleep_value is not None else "昨晚睡眠记录尚未同步。",
-    ))
-    if not morning and (
-        "SLEEP_SHORT_DURATION" in ((features.get("recovery") or {}).get("negative_signals") or [])
-        or "SLEEP_SHORT_STREAK" in ((payload.get("decision") or {}).get("drivers") or [])
-    ):
-        output[0]["detail"] = detail
+    if kind != "evening":
+        sleep_value = _number(sleep.get("duration_minutes"))
+        detail = None
+        if sleep_value is not None:
+            parts = []
+            if sleep.get("bedtime"):
+                parts.append(f"入睡 {str(sleep['bedtime'])[:5]}")
+            if sleep.get("wake_time"):
+                parts.append(f"醒来 {str(sleep['wake_time'])[:5]}")
+            detail = "；".join(parts) or None
+        output.append(_metric(
+            "sleep", "睡眠时长", sleep_value, "min", digits=0,
+            comparison=_deviation_comparison(sleep.get("duration_deviation"), payload) if sleep_value is not None else None,
+            detail=detail,
+            gap=None if sleep_value is not None else "昨晚睡眠记录尚未同步。",
+        ))
+        if (
+            "SLEEP_SHORT_DURATION" in ((features.get("recovery") or {}).get("negative_signals") or [])
+            or "SLEEP_SHORT_STREAK" in ((payload.get("decision") or {}).get("drivers") or [])
+        ):
+            output[0]["detail"] = detail
 
-    if morning:
+    if kind == "morning":
         recovery = {} if facts_only else features.get("recovery") or {}
         score = _integer(recovery.get("readiness_score"))
         charge = _wake_charge_text(recovery)
@@ -335,21 +354,32 @@ def _daily_metrics(payload: dict[str, Any], *, morning: bool, facts_only: bool =
                 "wake_charge", "Zepp 晨起 Charge", recovery.get("wake_charge"), "score", digits=0,
                 detail=charge.split("（", 1)[1].rstrip("）") if "（" in charge else None,
             ))
+        course = recovery.get("overnight_change") or {}
+        newly_adverse = course.get("newly_adverse") or []
         rhr = _number(hrv.get("rhr_bpm"))
         if rhr is not None:
+            previous = None
+            if "静息心率偏高" in newly_adverse and hrv.get("rhr_metric") == "sleep_rhr":
+                previous = previous_night_value(course, "resting_hr", "sleep_rhr", "bpm", rhr)
             output.append(_metric(
                 "rhr", "静息心率", rhr, "bpm", digits=0,
                 comparison=_deviation_comparison(hrv.get("rhr_deviation"), payload),
+                detail=f"前一晚 {number(previous)} 次/分" if previous is not None else None,
             ))
         if _qualified_hrv(hrv):
             preferred_label = hrv.get("preferred_device_label")
             comparison = _deviation_comparison(hrv.get("deviation"), payload)
             if comparison and "HRV_UNUSUAL_HIGH" in current_body_signals(payload):
                 comparison["neutral_display"] = True
+            detail = preferred_label if preferred_label != "Zepp 厂商汇总" else None
+            if "HRV偏低" in newly_adverse and hrv.get("preferred_metric") == "sleep_hrv":
+                previous = previous_night_value(course, "hrv", "sleep_hrv", "ms", hrv["value_ms"])
+                if previous is not None:
+                    detail = "；".join(unique([detail, f"前一晚 {number(previous)} 毫秒"]))
             output.append(_metric(
                 "hrv", "HRV", hrv.get("value_ms"), "ms", digits=0,
                 comparison=comparison,
-                detail=preferred_label if preferred_label != "Zepp 厂商汇总" else None,
+                detail=detail,
             ))
         if len(output) < 3:
             vitals = features.get("overnight_vitals") or {}
@@ -365,11 +395,16 @@ def _daily_metrics(payload: dict[str, Any], *, morning: bool, facts_only: bool =
         _metric_deviation(steps), payload, allow=day_complete,
     )
     if steps_value is not None:
+        detail = None if day_complete else "今天还没过完，暂不和平时比较。"
+        if kind == "evening":
+            goal = _evening_goal(payload, "step_goal", "steps")
+            if goal and goal["actual_value"] == steps_value:
+                detail = f"Zepp 当日目标 {number(goal['latest_value'], 0)} 步"
         output.append(_metric(
             "steps", "步数", steps_value, "steps", digits=0,
             comparison=steps_comparison,
             # A partial day is never compared with full days.
-            detail=None if day_complete else "今天还没过完，暂不和平时比较。",
+            detail=detail,
         ))
     strength_duration, session_count = _daily_strength_duration(training, target)
     if strength_duration is not None:
@@ -1165,23 +1200,27 @@ def _running_display_section(payload: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def daily_presentation(payload: Any, *, morning: bool = False, facts_only: bool = False) -> dict[str, Any]:
+def measured_metrics(metrics: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep observations, clock times and source labels when delivery loses its interpretation."""
+    output = []
+    for metric in metrics:
+        if metric.get("key") in {"readiness", "wake_charge"}:
+            continue
+        detail = metric.get("detail")
+        if isinstance(detail, str):
+            detail = "；".join(
+                part for part in detail.split("；") if not part.startswith((*JUDGEMENT_PREFIXES, "前一晚 "))
+            ) or None
+        output.append({**metric, "comparison": None, "detail": detail})
+    return output
+
+
+def daily_presentation(payload: Any, *, kind: Literal["daily", "morning", "evening"] = "daily", facts_only: bool = False) -> dict[str, Any]:
     raw = payload_of(payload)
-    metrics = _daily_metrics(raw, morning=morning, facts_only=facts_only)
+    metrics = _daily_metrics(raw, kind=kind, facts_only=facts_only)
     if facts_only:
-        factual_metrics = []
-        for metric in metrics:
-            item = dict(metric)
-            item["comparison"] = None
-            detail = item.get("detail")
-            if isinstance(detail, str) and any(prefix in detail for prefix in JUDGEMENT_PREFIXES):
-                detail = "；".join(
-                    part for part in detail.split("；") if not part.startswith(JUDGEMENT_PREFIXES)
-                ) or None
-            item["detail"] = detail
-            factual_metrics.append(item)
-        metrics = factual_metrics
-    if morning:
+        metrics = measured_metrics(metrics)
+    if kind == "morning":
         decision = {} if facts_only else raw.get("decision") or {}
         action_label = morning_action_label(decision)
         headline = "已记录昨夜事实，今天暂不生成训练安排" if facts_only or decision.get("action") == "INSUFFICIENT_DATA" else f"今天安排：{action_label}"
@@ -1197,7 +1236,7 @@ def daily_presentation(payload: Any, *, morning: bool = False, facts_only: bool 
                 exercise["reference_date"] = None
     headline = "已记录训练与活动事实" if facts_only else ("今日训练与活动回顾" if training else "今日活动回顾")
     recovery = (raw.get("features") or {}).get("recovery") or {}
-    if not facts_only and any((recovery.get(key) or {}).get("summary") for key in ("overnight_change", "daytime")):
+    if not facts_only and (recovery.get("daytime") or {}).get("summary"):
         headline = "今日状态与活动回顾"
     elif findings:
         for session in _strength_sessions((raw.get("features") or {}).get("training") or {}):
@@ -1208,7 +1247,9 @@ def daily_presentation(payload: Any, *, morning: bool = False, facts_only: bool 
                 name = change.get("exercise_name") or change.get("exercise_id") or "力量训练"
                 headline = f"{name}总次数{'增加' if change['delta_total_repetitions'] > 0 else '减少'}"
                 break
-    return {"headline": headline, "as_of": _as_of(raw), "metrics": metrics, "findings": unique(findings + _recovery_conflict_finding(raw)), "training": training, "training_summary": training_summary, "suggestions": suggestions, "alerts": _daily_alerts(raw, facts_only=False)}
+    if kind == "daily" and not facts_only:
+        findings = unique(findings + _recovery_conflict_finding(raw))
+    return {"headline": headline, "as_of": _as_of(raw), "metrics": metrics, "findings": findings, "training": training, "training_summary": training_summary, "suggestions": suggestions, "alerts": _daily_alerts(raw, facts_only=False)}
 
 
 def period_presentation(payload: Any, period: str) -> dict[str, Any]:
@@ -1220,7 +1261,7 @@ def internal_sections(sections: Iterable[dict[str, Any]]) -> list[dict[str, Any]
     return [{**dict(section), "display": False} for section in sections]
 
 
-def daily_display_sections(payload: Any, *, facts_only: bool = False) -> list[dict[str, Any]]:
+def daily_display_sections(payload: Any, *, evening: bool = False, facts_only: bool = False) -> list[dict[str, Any]]:
     """Select measured, user-useful facts for the public report body."""
     raw = payload_of(payload)
     features = raw.get("features") or {}
@@ -1229,22 +1270,26 @@ def daily_display_sections(payload: Any, *, facts_only: bool = False) -> list[di
     shown = set()
     metadata = _context(raw).get("delivery_metadata") or raw.get("delivery_metadata") or {}
     if not (facts_only or raw.get("facts_only") or metadata.get("facts_only") or metadata.get("retrospective")):
-        sections, shown = review_sections(
-            features, qualified_hrv=_qualified_hrv(hrv),
-            short_streak="SLEEP_SHORT_STREAK" in ((raw.get("decision") or {}).get("drivers") or []),
-        )
-    # Key metrics already carry sleep, steps, and their comparisons.
-    recovery_facts = []
-    if "hrv" not in shown and _qualified_hrv(hrv):
-        recovery_facts.append(f"{metric_label(hrv.get('preferred_metric'))} {number(hrv.get('value_ms'))} 毫秒")
-    if "resting_hr" not in shown and _number(hrv.get("rhr_bpm")) is not None:
-        recovery_facts.append(f"{metric_label(hrv.get('rhr_metric') or 'resting_hr')} {number(hrv['rhr_bpm'])} 次/分钟")
-    vitals = features.get("overnight_vitals") or {}
-    oxygen = vitals.get("oxygen") or {}
-    if _number(oxygen.get("median_percent")) is not None:
-        recovery_facts.append(f"夜间血氧中位数 {number(oxygen['median_percent'])}%")
-    if recovery_facts:
-        sections.append({"key": "display_recovery", "title": "昨夜恢复背景", "facts": recovery_facts, "interpretation": [], "limitations": [], "display": True})
+        if evening:
+            sections = daytime_review(features)
+        else:
+            sections, shown = review_sections(
+                features, qualified_hrv=_qualified_hrv(hrv),
+                short_streak="SLEEP_SHORT_STREAK" in ((raw.get("decision") or {}).get("drivers") or []),
+            )
+    if not evening:
+        # Key metrics already carry sleep, steps, and their comparisons.
+        recovery_facts = []
+        if "hrv" not in shown and _qualified_hrv(hrv):
+            recovery_facts.append(f"{metric_label(hrv.get('preferred_metric'))} {number(hrv.get('value_ms'))} 毫秒")
+        if "resting_hr" not in shown and _number(hrv.get("rhr_bpm")) is not None:
+            recovery_facts.append(f"{metric_label(hrv.get('rhr_metric') or 'resting_hr')} {number(hrv['rhr_bpm'])} 次/分钟")
+        vitals = features.get("overnight_vitals") or {}
+        oxygen = vitals.get("oxygen") or {}
+        if _number(oxygen.get("median_percent")) is not None:
+            recovery_facts.append(f"夜间血氧中位数 {number(oxygen['median_percent'])}%")
+        if recovery_facts:
+            sections.append({"key": "display_recovery", "title": "昨夜恢复背景", "facts": recovery_facts, "interpretation": [], "limitations": [], "display": True})
     activity = features.get("activity") or {}
     training = features.get("training") or {}
     activity_facts = []
@@ -1278,6 +1323,10 @@ def daily_display_sections(payload: Any, *, facts_only: bool = False) -> list[di
             "key": "display_activity", "title": "日常活动与能量", "facts": unique(activity_facts),
             "interpretation": [], "limitations": [], "display": True,
         })
+    if evening:
+        goal = _evening_goal(raw, "active_minutes_goal", "min")
+        if goal and goal.get("actual_source_field") == "totalBurningDuration":
+            sections.extend(recorded_context_sections({"goals": [goal]}))
     pressure = _pressure_display_section(raw)
     if pressure:
         sections.append(pressure)
@@ -1435,7 +1484,6 @@ def daily_profile_presentation(payload: Any) -> dict[str, Any]:
             if (line := _daily_fact_line(key, value, timezone_name)) is not None
         )
     sections = [_daily_sleep_section(features, timezone_name)]
-    from .report_recorded_context import recorded_context_sections
     sections.extend(recorded_context_sections(features.get("recorded_context") or {}))
     sections.extend(daily_display_sections(raw))
     if fact_lines:

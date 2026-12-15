@@ -336,7 +336,7 @@ def _definition(
     metric: str, unit: str, semantics: CalendarSemantics, fields: tuple[str, ...],
     role: DecisionRole = "no", *, aggregation: Aggregation = "median",
 ) -> SignalDefinition:
-    recovery = semantics == "sleep_day" or metric in {"hrv_rmssd", "hrv_sdnn", "resting_hr"}
+    morning = semantics == "sleep_day" or metric.endswith("readiness") or metric in {"hrv_rmssd", "hrv_sdnn", "resting_hr"}
     return SignalDefinition(
         normalized_metric=metric,
         source_fields=fields,
@@ -355,7 +355,7 @@ def _definition(
                 "missing_day_rule": "Count rated/recorded workouts; unreported effort remains unknown.",
             } if metric == "session_rpe" else {}),
         ),
-        visible_channels=("morning", "evening", "hermes", "api") if recovery else ("evening", "hermes", "api"),
+        visible_channels=("morning", "hermes", "api") if morning else ("evening", "hermes", "api"),
         decision_role=role,
     )
 
@@ -469,8 +469,10 @@ def _registry() -> dict[str, SignalDefinition]:
         *(("vendor_" + key.replace("Total", "_total"), "vendor_load", "activity_day", ("daily.vendor_" + key.replace("Total", "_total"), key))
             for key in ("atl", "ctl", "tsb", "atlTotal", "ctlTotal", "tsbTotal")),
     ):
-        channels = ("morning", "hermes", "api") if semantics == "sleep_day" else ("hermes", "api")
-        entries.append(_definition(metric, unit, semantics, fields).model_copy(update={"visible_channels": channels}))
+        entry = _definition(metric, unit, semantics, fields)
+        if semantics != "sleep_day" and metric not in {"step_goal", "active_minutes_goal", "vendor_burning_minutes"}:
+            entry = entry.model_copy(update={"visible_channels": ("hermes", "api")})
+        entries.append(entry)
     for metric, unit, field in (
         ("moving_time_seconds", "s", "exerciseTimeWithMillis"),
         ("paused_time_seconds", "s", "pauseTimeWithMillis"),

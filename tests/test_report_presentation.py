@@ -131,7 +131,7 @@ def test_generic_training_timing_uses_the_same_hour_carry_format():
 
 
 def test_morning_metrics_are_stable_and_hrv_is_optional():
-    result = daily_presentation(_daily(), morning=True)
+    result = daily_presentation(_daily(), kind="morning")
     assert [item["key"] for item in result["metrics"]] == ["sleep", "rhr", "hrv"]
     assert result["metrics"][0]["value"] == 420
     assert result["metrics"][0]["unit"] == "min"
@@ -141,7 +141,7 @@ def test_morning_metrics_are_stable_and_hrv_is_optional():
 
     conflict = _daily()
     conflict["features"]["hrv"]["corroboration_status"] = "conflicting"
-    result = daily_presentation(conflict, morning=True)
+    result = daily_presentation(conflict, kind="morning")
     assert [item["key"] for item in result["metrics"]] == ["sleep", "rhr"]
 
 
@@ -323,13 +323,13 @@ def test_facts_only_has_no_prescription_projection():
             "primary_session": {"title": "unsafe plan", "stop_conditions": []}
         },
     }
-    result = daily_presentation(payload, morning=True, facts_only=True)
+    result = daily_presentation(payload, kind="morning", facts_only=True)
     assert result["suggestions"] == []
     assert result["findings"] == []
 
 
 def test_short_daily_comparison_label_hides_internal_baseline_window_but_keeps_it_in_data():
-    result = daily_presentation(_daily(), morning=True)
+    result = daily_presentation(_daily(), kind="morning")
 
     comparison = result["metrics"][0]["comparison"]
     assert comparison["label"] == "个人参照"

@@ -231,8 +231,9 @@ def test_evening_push_uses_top_metrics_and_actual_training_facts():
     assert "设备估算热量（统计范围待确认）" in text and "本次训练估算热量" in text
     assert "训练后告诉我" not in text
     assert [metric["label"] for metric in message.extras["metrics"]] == [
-        "睡眠时长", "步数", "力量训练时长",
+        "步数", "力量训练时长",
     ]
+    assert all(term not in text for term in ("昨夜", "HRV", "皮温", "睡眠时长"))
     assert len(message.extras["training"]) == 2
     assert message.extras["suggestions"] == []
     assert message.extras["alerts"]
@@ -545,7 +546,7 @@ def test_four_complete_fixture_entrypoints_build_the_same_sections():
     weekly = WeeklyBriefingEngine().build(synthetic_period_fixture("weekly"))
     monthly = MonthlyBriefingEngine().build(synthetic_period_fixture("monthly"))
     assert [section["key"] for section in morning["sections"]] == ["display_sleep_reader", "sleep", "recovery", "today_activity", "today_plan", "display_coaching_primary_session", "display_coaching_optional_session"]
-    assert [section.key for section in evening.sections[:4]] == ["training", "activity", "intraday", "recovery"]
+    assert [section.key for section in evening.sections[:4]] == ["training", "activity", "intraday", "training_load"]
     assert all(not section.display for section in evening.sections[:4])
     assert all(section.display for section in evening.sections[4:])
     assert weekly.sections and monthly.sections

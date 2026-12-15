@@ -6,6 +6,7 @@ from markdown import markdown
 
 from tests.test_recovery_display import _daily
 from vitalis.intelligence.evening_briefing import EveningBriefingEngine
+from vitalis.intelligence.morning_briefing import MorningBriefingEngine
 from vitalis.intelligence.public_reports import to_public_report_view
 from vitalis.intelligence.report_rendering import markdown_html_length, provider_text_length, render_report, visible_text
 
@@ -31,6 +32,7 @@ def review(*, elevated):
         "state": "IMPROVING", "summary": "与前一晚相比，皮温偏差更接近平时，部分指标仍偏离。",
         "evidence": {
             name: {"unit": unit, "metric": metric, "status": "AVAILABLE", "values": values,
+                   "source": "zepp", "source_scope": "user_summary",
                    "baseline": ref, "reference_days": 24}
             for name, metric, unit, values, ref in [
                 ("resting_hr", "sleep_rhr", "bpm", [57, 68, 66], 57),
@@ -60,12 +62,10 @@ def review(*, elevated):
 
 
 @pytest.mark.parametrize("template", ["html", "markdown"])
-@pytest.mark.parametrize("kind", ["daily", "evening"])
-def test_review_leads_with_change_and_comparable_numbers_before_workouts(template, kind):
+def test_review_leads_with_change_and_comparable_numbers_before_workouts(template):
     raw = review(elevated=True)
     before = deepcopy(raw)
-    payload = raw if kind == "daily" else EveningBriefingEngine().build_payload(raw)
-    text = visible_text(render_report(payload, template).content, template)
+    text = visible_text(render_report(raw, template).content, template)
     assert text.index("连续两晚") < text.index("身体状态变化") < text.index("关键记录")
     assert text.index("皮温偏差更接近平时") < text.index("+0.38 ℃") < text.index("关键记录")
     assert "前一晚 +0.83 ℃" in text and "平时 57" in text
@@ -78,12 +78,106 @@ def test_review_leads_with_change_and_comparable_numbers_before_workouts(templat
         assert repeated not in text
     assert "接近平时" in text and "不足 7 小时" in text
     assert text.count("6 小时 39 分钟") == 1 and text.count("入睡 23:40") == 1
-    if kind == "evening":
-        assert text.index("不加练") < text.index("未同步或之后的训练尚未计入")
-        assert "今晚重点" in text and "今晚与明天" not in text
-    else:
-        assert text.index("数据质量") > text.index("关键记录")
+    assert text.index("数据质量") > text.index("关键记录")
     assert raw == before
+
+
+@pytest.mark.parametrize("template", ["html", "markdown"])
+def test_briefings_separate_last_night_from_today_without_losing_tonight_limits(template):
+    raw = review(elevated=True)
+    raw["features"]["overnight_vitals"]["skin_temperature_delta_c"] = .38
+    raw["report_context"]["signals"] = {"skin_temp_delta": [{
+        "metric": "skin_temp_delta", "value": .38, "unit": "C", "calendar_semantics": "sleep_day",
+        "status": "AVAILABLE", "source": "zepp", "source_scope": "user_summary",
+    }]}
+    before = deepcopy(raw)
+    morning = MorningBriefingEngine().build(raw)
+    evening = EveningBriefingEngine().build(raw)
+    am, pm = (visible_text(render_report(p, template).content, template) for p in (morning, evening))
+    assert am.count("+0.38 ℃") == 1 and "前一晚 +0.83 ℃" in am and "设备基线" in am
+    assert "更接近平时" in am and "12:00–14:00" not in am and "静息心率高于个人参照" not in am
+    assert "今天只安排恢复活动" in am and "今晚重点" not in am
+    assert pm.index("12:00–14:00") < pm.index("关键记录")
+    assert "96 次/分" in pm and "平时 72" in pm and "64 分" in pm and "平时 38" in pm
+    assert pm.index("不加练") < pm.index("未同步或之后的训练尚未计入")
+    assert "今晚重点" in pm and "今晚与明天" not in pm
+    for text in (pm, to_public_report_view(raw, "evening").model_dump_json(),
+                 to_public_report_view(evening).model_dump_json()):
+        assert not any(t in text for t in ("皮温", "皮肤温度", "skin_temp", "昨夜恢复背景", "睡眠时长",
+                                          "入睡 23:40", "HRV", "静息心率", "不足 7 小时"))
+    assert raw == before
+
+
+@pytest.mark.parametrize("value,shown", [(0, "+0.00 ℃"), (-.27, "-0.27 ℃"), (None, None)])
+def test_morning_skin_temperature_without_an_alert_shows_only_observed_deviation(value, shown):
+    raw = _daily()
+    raw["features"]["overnight_vitals"]["skin_temperature_delta_c"] = value
+    text = render_report(MorningBriefingEngine().build(raw)).content
+    if shown:
+        assert shown in text and "设备基线" in text and "前一晚" not in text
+    else:
+        assert "皮温" not in text
+    assert "体温" not in text
+
+
+@pytest.mark.parametrize("field,bad", [("unit", "F"), ("source_scope", "device"),
+                                      ("values", [0, .83, .91]), ("reference_days", 0)])
+def test_morning_does_not_mix_unusable_comparison_with_account_temperature(field, bad):
+    raw = review(elevated=False)
+    raw["features"]["overnight_vitals"]["skin_temperature_delta_c"] = .38
+    raw["features"]["recovery"]["overnight_change"]["evidence"]["skin_temperature_delta"][field] = bad
+    text = render_report(MorningBriefingEngine().build(raw)).content
+    assert "+0.38 ℃" in text and "+0.83 ℃" not in text and "+0.91 ℃" not in text
+
+
+@pytest.mark.parametrize("flag", ["facts_only", "retrospective"])
+def test_restricted_morning_keeps_measured_sleep_times_without_comparisons(flag):
+    raw = review(elevated=True)
+    raw["features"]["sleep"].update(bedtime="23:40", wake_time="06:55")
+    engine = MorningBriefingEngine()
+    saved = engine.build_payload(raw)
+    saved["delivery_metadata"] = {flag: True}
+    for report in (saved, engine.build(raw, {flag: True})):
+        for fmt in ("markdown", "html"):
+            text = visible_text(render_report(report, fmt).content, fmt)
+            assert "入睡 23:40" in text and "醒来 06:55" in text
+            assert "个人参照" not in text and "在你近期的个人范围内" not in text
+
+
+def test_evening_step_target_needs_a_matching_today_observation():
+    raw = _daily()
+    steps = raw["features"]["activity"]["steps"]["value"]
+    goal = {"metric": "step_goal", "unit": "steps", "latest_day": raw["date"], "latest_value": 8512,
+            "actual_value": steps, "provenance": {"source": "zepp", "source_scope": "user_summary"},
+            "actual_provenance": {"source": "zepp", "source_scope": "user_fused"}}
+    raw["features"]["recorded_context"] = {"goals": [goal]}
+    def text():
+        return render_report(EveningBriefingEngine().build(raw)).content
+    assert "Zepp 当日目标 8,512 步" in text() and "还差" not in text()
+    goal["actual_provenance"]["source_scope"] = "device"
+    assert "8,512" not in text()
+    goal["actual_provenance"]["source_scope"] = "user_fused"
+    goal["actual_value"] = None
+    assert "8,512" not in text()
+    goal.update(latest_day="2026-09-04", actual_value=steps)
+    assert "8,512" not in text()
+
+
+def test_evening_burning_minutes_use_only_the_paired_zepp_target_and_verified_counter():
+    raw = _daily()
+    goal = {"metric": "active_minutes_goal", "unit": "min", "latest_day": raw["date"],
+            "latest_value": 35, "actual_value": 0, "actual_source_field": "totalBurningDuration",
+            "provenance": {"source": "zepp", "source_scope": "user_summary"},
+            "actual_provenance": {"source": "zepp", "source_scope": "user_fused"}}
+    raw["features"]["recorded_context"] = {"goals": [goal]}
+    def text():
+        return render_report(EveningBriefingEngine().build(raw)).content
+    assert "Zepp 燃脂时间目标 35 分钟" in text() and "已记录 0 分钟" in text()
+    assert "燃脂时间" not in render_report(MorningBriefingEngine().build(raw)).content
+    goal["actual_source_field"] = "activeMinutes"
+    assert "燃脂时间" not in text()
+    goal.update(actual_source_field="totalBurningDuration", actual_value=None)
+    assert "燃脂时间" not in text()
 
 
 def test_no_alert_keeps_every_comparable_slot_and_explains_the_limit():
@@ -93,6 +187,21 @@ def test_no_alert_keeps_every_comparable_slot_and_explains_the_limit():
     assert "未达到" in text and "心率中位数" in text and "近 28 天" in text
     assert "冗长的分时段文字" not in text
     assert "快照" not in text
+
+
+def test_evening_can_compare_finished_daytime_slots_without_a_night_warning():
+    raw = review(elevated=False)
+    raw["events"] = []
+    raw["features"]["recovery"]["overnight_change"] = {}
+    daytime = raw["features"]["recovery"]["daytime"]
+    daytime["summary"] = None
+    daytime["windows"][-1]["metrics"]["heart_rate"]["status"] = "INSUFFICIENT_DATA"
+    text = render_report(EveningBriefingEngine().build(raw)).content
+    assert "分时心率中位数" in text and "09:00–12:00" in text and "12:00–14:00" in text
+    assert "14:00–18:00" not in text and "平时 72" in text and "22 天" in text
+    assert "全天正常" not in text
+    for p in (raw, MorningBriefingEngine().build(raw), EveningBriefingEngine().build(raw, {"facts_only": True})):
+        assert "分时心率中位数" not in render_report(p).content
 
 
 @pytest.mark.parametrize("elevated", [False, True])

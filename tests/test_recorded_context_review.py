@@ -193,11 +193,14 @@ def test_vendor_load_stays_queryable_without_cluttering_readable_reports(kind, t
         if kind == "morning":
             document = MorningBriefingEngine().build_payload(daily)
         elif kind == "evening":
+            daily["features"]["activity"] = {"steps": {"value": 6420}}
             document = EveningBriefingEngine().build_payload(daily)
         else:
             document = daily
     rendered = render_report(document, target=target).content
-    assert ("最近记录体重" if kind in {"daily", "weekly"} else "睡眠时长") in rendered
+    assert {"daily": "最近记录体重", "weekly": "最近记录体重", "morning": "睡眠时长", "evening": "步数"}[kind] in rendered
+    if kind == "evening":
+        assert "睡眠时长" not in rendered and "最近记录体重" not in rendered
     assert all(term not in rendered for term in ("ATL", "CTL", "TSB", "Zepp 负荷参考", "基础口径", "总口径"))
     public = to_public_report_view(saved, "weekly" if kind == "weekly" else "daily")
     retained = {fact["metric"]: fact for block in public.blocks for fact in block.facts

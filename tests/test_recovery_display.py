@@ -75,18 +75,17 @@ def test_fatigue_and_the_saved_score_are_distinct_even_with_a_load_reminder():
     assert "恢复较好" not in "".join(lines)
 
 
-def test_evening_shows_overnight_background_today_load_and_actual_feeling_without_rescoring():
+def test_evening_shows_today_load_and_actual_feeling_without_overnight_background_or_rescoring():
     raw = _daily()
     raw["report_context"]["daily_feedback"] = {"feeling_score": 4, "physical_fatigue": 2}
     report = EveningBriefingEngine().build(raw)
     text = "".join(report.alerts)
-    assert "昨夜" in text and "今日已记录训练负荷 62" in text
+    assert "今日已记录训练负荷 62" in text
     assert "自评" in text and "感觉 4/5" in text and "身体疲劳 2/5" in text
-    assert "准备度" not in text and "恢复较好" not in text
+    assert all(item not in text for item in ("昨夜", "HRV", "静息心率", "睡眠时长", "准备度", "恢复较好"))
     raw["report_context"]["daily_feedback"] = {"feeling_score": None, "physical_fatigue": None}
     raw["features"]["training"]["today_load"] = None
-    text = "".join(reader_briefing_summary(raw, kind="evening"))
-    assert "自评" not in text and "训练负荷 0" not in text
+    assert reader_briefing_summary(raw, kind="evening") == []
 
 
 @pytest.mark.parametrize("session_type,label", [("REST", "休息"), ("RECOVERY", "恢复性活动")])
@@ -130,7 +129,9 @@ def test_unconfirmed_sleep_defers_interpretation_but_keeps_the_evening_review():
     evening = scheduled("evening", 23)
     assert not evening["facts_only"]
     report = EveningBriefingEngine().build(evening["payload"])
-    assert "连续三晚" in report.alerts[0] and "HRV 明显高于平时" in report.alerts[0]
+    assert "连续三晚" in report.alerts[0] and "今晚先不加练" in report.alerts[0]
+    assert "HRV" not in "".join(report.alerts)
+    assert "今日已记录训练负荷 62" in "".join(report.alerts)
 
 
 @pytest.mark.parametrize("confidence,missing,expected", [
@@ -207,25 +208,40 @@ def test_facts_only_mode_also_applies_when_set_on_saved_payload(location):
     assert "准备度" not in render_report(report).content
 
 
-@pytest.mark.parametrize("kind", ["morning", "evening"])
-def test_unusual_hrv_is_neutral_and_secondary_to_a_direct_warning(kind):
+def test_morning_unusual_hrv_is_neutral_and_secondary_to_a_direct_warning():
     raw = _daily()
     note = "昨夜 HRV 明显高于平时，暂不解读为恢复改善。"
     raw["events"] = [{"type": "HRV_UNUSUAL_HIGH", "summary": note, "end_date": raw["date"]}]
-    lines = reader_briefing_summary(raw, kind=kind)
+    lines = reader_briefing_summary(raw)
     assert note in lines[0] and "恢复较好" not in "".join(lines)
     assert "降低" not in "".join(lines) and "休息" not in "".join(lines)
     raw["decision"]["drivers"] = ["SLEEP_SHORT_STREAK"]
-    lines = reader_briefing_summary(raw, kind=kind)
+    lines = reader_briefing_summary(raw)
     assert note.rstrip("。") in lines[0] and "连续三晚" in lines[0]
     warning = "连续两晚呼吸频率和皮温偏高。"
     raw["events"].append({"type": "BODY_SIGNAL_WARNING", "summary": warning, "end_date": raw["date"]})
-    lines = reader_briefing_summary(raw, kind=kind)
+    lines = reader_briefing_summary(raw)
     assert warning.rstrip("。") in lines[0] and note not in "".join(lines)
     raw["events"].pop()
     raw["decision"]["drivers"] = ["SELF_REPORTED_FATIGUE"]
-    lines = reader_briefing_summary(raw, kind=kind)
+    lines = reader_briefing_summary(raw)
     assert "自评" in lines[0] and note not in "".join(lines)
+
+
+def test_evening_keeps_current_limits_without_repeating_overnight_warnings():
+    raw = _daily()
+    raw["events"] = [{"type": "HRV_UNUSUAL_HIGH", "end_date": raw["date"], "summary": "昨夜 HRV 明显升高。"}]
+    lines = reader_briefing_summary(raw, kind="evening")
+    assert lines == ["今日已记录训练负荷 62。"]
+    raw["events"].append({"type": "BODY_SIGNAL_WARNING", "end_date": raw["date"],
+                          "summary": "连续两晚呼吸频率和皮温偏高。"})
+    for drivers, expected in (([], "不加练"), (["SLEEP_SHORT_STREAK"], "连续三晚"),
+                              (["SELF_REPORTED_FATIGUE"], "自评")):
+        raw["decision"]["drivers"] = ["BODY_SIGNAL_WARNING", *drivers]
+        lines = reader_briefing_summary(raw, kind="evening")
+        assert expected in lines[0] and "不加练" in lines[0]
+        assert "今日已记录训练负荷 62" in "".join(lines)
+        assert all(word not in "".join(lines) for word in ("HRV", "呼吸频率", "皮温", "恢复较好"))
 
 
 def test_low_evidence_explains_abstention_even_when_vendor_charge_is_present():

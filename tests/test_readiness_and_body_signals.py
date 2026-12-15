@@ -169,7 +169,7 @@ def test_morning_key_records_lead_with_readiness():
         "sleep": {"duration_minutes": 440},
         "hrv": {"rhr_bpm": 50},
     }}
-    metrics = _daily_metrics(payload, morning=True)
+    metrics = _daily_metrics(payload, kind="morning")
     assert metrics[0]["key"] == "readiness" and metrics[0]["value"] == 70
     assert metrics[0]["detail"].startswith("正常（70 是你的平常水平）") and "静息心率接近你平时" in metrics[0]["detail"]
 
@@ -210,10 +210,10 @@ def test_morning_readiness_card_names_the_wake_charge():
 
     recovery = {"readiness_score": 40, "readiness_factors": ["静息心率高于你平时"],
                 "wake_charge": 67.0, "wake_charge_reference": 81.5, "wake_charge_low": 72.0, "wake_charge_high": 86.0}
-    metrics = _daily_metrics({"date": "2026-10-01", "features": {"recovery": recovery}}, morning=True)
+    metrics = _daily_metrics({"date": "2026-10-01", "features": {"recovery": recovery}}, kind="morning")
     assert metrics[0]["key"] == "readiness"
     assert metrics[0]["detail"].endswith("晨起 Charge 67（你平时 82，偏低）")
     only_charge = {key: value for key, value in recovery.items() if not key.startswith("readiness")}
-    metrics = _daily_metrics({"date": "2026-10-01", "features": {"recovery": only_charge}}, morning=True)
+    metrics = _daily_metrics({"date": "2026-10-01", "features": {"recovery": only_charge}}, kind="morning")
     assert metrics[0]["key"] == "wake_charge" and metrics[0]["value"] == 67
     assert metrics[0]["detail"] == "你平时 82，偏低"

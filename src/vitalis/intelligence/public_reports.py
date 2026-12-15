@@ -10,8 +10,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from .report_formatting import energy_label, metric_label, number, payload_of, timestamp_text, unique
-from .report_presentation import daily_profile_presentation
-from .report_review import REVIEW_SECTIONS
+from .report_presentation import daily_profile_presentation, measured_metrics
+from .report_review import REVIEWS_BY_PERIOD, REVIEW_SECTIONS
 
 
 PUBLIC_REPORT_SCHEMA_VERSION = "1.0"
@@ -694,16 +694,23 @@ def report_presentation(value: Any, kind: PublicKind) -> dict[str, Any]:
     # Delivery can become restricted after a full briefing was saved.
     controls = (raw, raw.get("delivery_metadata") or {},
                 (raw.get("report_context") or {}).get("delivery_metadata") or {})
-    if kind in {"daily", "evening"} and any(item.get("retrospective") for item in controls):
+    if any(item.get("retrospective") for item in controls):
         presentation = {**presentation, "alerts": [], "suggestions": []}
-    if kind not in {"daily", "evening"} or any(
-        item.get("facts_only") or item.get("retrospective") for item in controls
-    ):
-        return {**presentation, "sections": [
-            section for section in presentation.get("sections") or []
-            if section.get("key") not in REVIEW_SECTIONS
-        ]}
-    return presentation
+    restricted = any(item.get("facts_only") or item.get("retrospective") for item in controls)
+    allowed = set() if restricted else REVIEWS_BY_PERIOD.get(kind, set())
+    if restricted and kind == "morning":
+        # A late delivery restriction can arrive after the full morning model
+        # was saved. Its metric notes can include interpretations and comparisons.
+        presentation = {
+            **presentation, "headline": "已记录昨夜事实", "decision_action": None,
+            "key_reasons": [], "alerts": [], "suggestions": [], "findings": [],
+            "metrics": measured_metrics(presentation.get("metrics") or []),
+        }
+    return {**presentation, "sections": [
+        section for section in presentation.get("sections") or []
+        if (section.get("key") not in REVIEW_SECTIONS or section.get("key") in allowed)
+        and not (restricted and str(section.get("key")).startswith("display_coaching_"))
+    ]}
 
 
 def _public_context(context: dict[str, Any], *, facts_only: bool) -> dict[str, Any]:
@@ -771,11 +778,12 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
     recorded = _recorded_facts(raw, context, as_of, kind=inferred, facts_only=facts_only)
     recorded_metrics = {item["metric"] for item in recorded}
     facts = [item for item in facts if item["metric"] not in recorded_metrics] + recorded
+    if inferred == "evening":
+        facts = [item for item in facts if item.get("calendar_semantics") != "sleep_day"
+                 and _theme(str(item["metric"])) not in {"sleep", "recovery"}]
     grouped: dict[str, list[dict[str, Any]]] = {theme: [] for theme in _THEMES}
     for fact in facts:
         theme = _theme(str(fact["metric"]))
-        if inferred == "evening" and theme == "sleep":
-            theme = "recovery"
         grouped[theme].append(fact)
     # These are current briefing audit sections, selected narrowly by content.
     # Numeric signal streams above always win; internal qualification prose is
@@ -817,7 +825,7 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
             continue
         if key not in {"daily_facts", "daily_quality", "daily_audit"} and key not in full_section_keys:
             continue
-        target_theme = "recovery" if inferred == "evening" and theme == "sleep" else theme
+        target_theme = theme
         if key in {"daily_facts", "daily_quality", "daily_audit"}:
             title = str(section.get("title") or "")
             if title and not any(item.get("text") == title for item in grouped[target_theme]):
@@ -857,6 +865,15 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
             if text and not any(item.get("text") == text for item in grouped[target_theme]):
                 grouped[target_theme].append(_fact(f"{section['key']}_record", {"text": text, "label": section.get("title")}, as_of))
     quality = deepcopy(raw.get("data_quality") or presentation.get("data_quality") or {})
+    if inferred == "evening":
+        # The full profile gates on sleep duration. Preserve its status for
+        # audit, but do not promote that overnight requirement to an evening gap.
+        quality = {
+            **{key: quality[key] for key in ("status", "status_label") if key in quality},
+            "coverage": [row for row in quality.get("coverage") or []
+                         if _theme(str(row.get("metric"))) in {"activity", "training"}],
+            "flags": [flag for flag in quality.get("flags") or [] if flag.get("code") != "MISSING_REQUIRED_SIGNAL"],
+        }
     if facts_only:
         quality = {key: item for key, item in quality.items() if key in {"status", "coverage"}}
     if inferred == "daily" and quality.get("status"):
@@ -878,7 +895,7 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
         if item not in fact_texts
     ]
     suggestions = [] if facts_only or metadata.get("retrospective") else unique([str(item) for item in presentation.get("suggestions") or []])
-    observation_focus = context.get("observation_focus") if not facts_only else None
+    observation_focus = context.get("observation_focus") if not facts_only and inferred != "evening" else None
     if not observation_focus and inferred == "morning" and suggestions:
         observation_focus = next(iter(drivers or findings), None)
     if inferred in {"weekly", "monthly"} and not facts_only:
@@ -908,7 +925,7 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
             for exercise in workout.get("exercises") or []:
                 exercise["comparison"] = None
                 exercise["reference_date"] = None
-    order = ("sleep", "recovery", "training", "activity", "patterns") if inferred == "morning" else ("activity", "training", "recovery", "patterns") if inferred == "evening" else ("sleep", "recovery", "activity", "training", "patterns")
+    order = ("sleep", "recovery", "training", "activity", "patterns") if inferred == "morning" else ("activity", "training", "patterns") if inferred == "evening" else ("sleep", "recovery", "activity", "training", "patterns")
     blocks = []
     for priority, theme in enumerate(order, start=1):
         rows = grouped[theme]
@@ -928,7 +945,7 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
             interpretation = body_changes + interpretation
         if theme == "patterns" and observation_focus:
             interpretation.append(f"观察重点：{observation_focus}")
-        title = "昨夜恢复背景" if inferred == "evening" and theme == "recovery" else "昨天的活动与今天截至分析时的记录" if inferred == "morning" and theme == "activity" else _THEMES[theme]
+        title = "昨天的活动与今天截至分析时的记录" if inferred == "morning" and theme == "activity" else _THEMES[theme]
         block_status = _status(rows, training_rows)
         blocks.append(ReportBlock(
             section_id=theme, title=title, priority=priority, status=block_status,

@@ -67,18 +67,27 @@ def test_missing_report_dates_cannot_be_replaced_with_current_clock():
         to_public_report_view({"user_id": "synthetic", "features": {}}, "daily")
 
 
-def test_partial_late_facts_only_report_has_no_interpretation_or_actions():
+@pytest.mark.parametrize("prebuilt", [False, True])
+def test_partial_late_facts_only_report_has_no_interpretation_or_actions(prebuilt):
+    from vitalis.intelligence.evening_briefing import EveningBriefingEngine
+
     payload = _daily()
     payload["period"] = "evening"
     payload["period_start"] = payload["period_end"] = payload["date"]
     payload["findings"] = ["synthetic interpretation"]
     payload["suggestions"] = ["synthetic training suggestion"]
+    payload["report_context"]["signals"]["steps"] = [_signal("steps", 8300, "steps")]
     payload["report_context"]["delivery_metadata"] = {"facts_only": True, "partial": True, "late": True}
+    if prebuilt:
+        payload = EveningBriefingEngine().build(payload)
     report = to_public_report_view(payload, "evening")
-    assert report.facts_only is True and report.late is True
+    assert report.facts_only and report.partial and report.late
     assert not report.findings and not report.suggestions
     assert all(not block.interpretation and block.action is None for block in report.blocks)
-    assert any(fact.get("value") == 420 for block in report.blocks for fact in block.facts)
+    facts = [fact for block in report.blocks for fact in block.facts]
+    steps = next(fact for fact in facts if fact["metric"] == "steps")
+    assert steps["value"] == 8300 and steps["unit"] == "steps" and steps["calendar_semantics"] == "activity_day"
+    assert all(fact.get("calendar_semantics") != "sleep_day" and fact["metric"] != "sleep_duration" for fact in facts)
 
 
 def test_public_report_retains_same_last_good_identity_and_state():

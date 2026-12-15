@@ -24,7 +24,7 @@ def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _recovery_evidence(raw: dict[str, Any], *, evening: bool = False) -> tuple[list[str], list[str]]:
+def _recovery_evidence(raw: dict[str, Any]) -> tuple[list[str], list[str]]:
     """Use qualified saved directions; never give an absolute deviation a sign."""
     features = _mapping(raw.get("features"))
     hrv = _mapping(features.get("hrv"))
@@ -34,7 +34,7 @@ def _recovery_evidence(raw: dict[str, Any], *, evening: bool = False) -> tuple[l
     missing = _mapping(raw.get("data_quality")).get("missing_required_signals") or []
     negatives = recovery.get("negative_signals") or []
     short_streak = "SLEEP_SHORT_STREAK" in (_mapping(raw.get("decision")).get("drivers") or [])
-    covered = body_notice_metrics(raw) if evening else set()
+    covered = body_notice_metrics(raw)
     evidence, gaps = [], []
     hrv_conflict = (
         hrv.get("corroboration_status") in {"conflicting", "insufficient"}
@@ -64,11 +64,7 @@ def _recovery_evidence(raw: dict[str, Any], *, evening: bool = False) -> tuple[l
             continue
         if metric in covered:
             continue
-        if evening and metric == "sleep_duration" and (
-            short_streak or "SLEEP_SHORT_DURATION" in negatives or (covered and direction == "near")
-        ):
-            # A short night can match the user's routine. Explain that once,
-            # alongside the measurements, without a second "normal" verdict.
+        if metric == "sleep_duration" and short_streak:
             continue
         if direction not in words and negative_code in negatives:
             direction = negative_direction
@@ -168,9 +164,11 @@ def _priority_notice(raw: dict[str, Any], kind: str) -> str | None:
     for code in ("SLEEP_SHORT_STREAK", "WEEKLY_LOAD_LIMIT"):
         if code in drivers:
             reasons.append(DRIVER_LABELS[code])
-    notice = current_body_notice(raw)
+    notice = current_body_notice(raw) if kind == "morning" else None
     if notice:
         reasons.append(notice.rstrip("。"))
+    if kind == "evening" and not reasons and restricted_training(raw) and decision.get("action") == "TRAIN_LIGHT":
+        return _plan_summary(raw, kind, load_notice=None) or "今晚先不加练。"
     if not reasons:
         return None
     restriction = _plan_summary(raw, kind, load_notice=None)
@@ -218,7 +216,7 @@ def reader_briefing_summary(
     features = _mapping(raw.get("features"))
     recovery = _mapping(features.get("recovery"))
     training = _mapping(features.get("training"))
-    evidence, gaps = _recovery_evidence(raw, evening=kind == "evening")
+    evidence, gaps = _recovery_evidence(raw) if kind == "morning" else ([], [])
     priority = _priority_notice(raw, kind)
     lines = [priority] if priority else []
     state = recovery.get("state") or _mapping(raw.get("states")).get("recovery")
@@ -228,10 +226,7 @@ def reader_briefing_summary(
     status = {"GOOD": "恢复较好", "NORMAL": "恢复状态平稳", "SUPPRESSED": "恢复判断偏弱"}.get(state)
     observations = ["、".join(evidence)] if evidence else []
     if kind == "evening":
-        # Keep overnight observations distinct from today's activity and feedback.
-        if observations:
-            observations[0] = "昨夜" + (" " if observations[0].startswith("HRV") else "") + observations[0]
-        observations.extend(_evening_observations(training, context))
+        observations = _evening_observations(training, context)
     elif score is None and recovery.get("readiness_confidence") == "NONE":
         gaps.insert(0, "可比较的恢复指标不足，准备度暂不评分")
     elif score and status and not priority and (

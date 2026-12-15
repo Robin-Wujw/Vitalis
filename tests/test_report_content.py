@@ -360,7 +360,9 @@ def test_four_report_scenarios_have_full_sections(scenario):
         expected_morning += ["display_coaching_primary_session", "display_coaching_optional_session"]
     assert [item["key"] for item in morning["sections"]] == expected_morning
     evening_keys = [item.key for item in evening.sections]
-    assert evening_keys[:4] == ["training", "activity", "intraday", "recovery"]
+    assert evening_keys[:4] == ["training", "activity", "intraday", "training_load"]
+    assert not {"display_overnight", "display_body_change", "display_recovery"}.intersection(evening_keys)
+    assert all(metric.key not in {"sleep", "readiness", "hrv", "rhr", "wake_charge"} for metric in evening.metrics)
     assert all(key.startswith("display_") for key in evening_keys[4:])
     assert all(not item.display for item in evening.sections[:4])
     assert all(item.display for item in evening.sections[4:])
@@ -478,7 +480,8 @@ def test_evening_separates_energy_roles_and_shows_activity():
     assert "本次训练估算热量" in internal
     assert "步数" in internal and "活动距离" in internal and "活动时长" in internal
     assert "步数" in visible and "45 分钟" in visible
-    assert {metric.key for metric in result.metrics} >= {"sleep", "steps"}
+    keys = {metric.key for metric in result.metrics}
+    assert "steps" in keys and keys.isdisjoint({"sleep", "hrv", "rhr", "readiness"})
     assert result.training
     for text in (internal, visible):
         assert "daily.calories" not in text and "activity.calories" not in text and "workout.calories" not in text

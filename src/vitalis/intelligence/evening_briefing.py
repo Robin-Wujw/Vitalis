@@ -8,7 +8,6 @@ from .report_formatting import (
     baseline_text,
     date_text,
     energy_label,
-    metric_label,
     minutes_precise_text,
     minutes_text,
     number,
@@ -37,16 +36,16 @@ class EveningBriefingEngine:
         if metadata:
             context["delivery_metadata"] = dict(metadata)
         report_date = payload.get("date")
-        facts_only = bool(metadata.get("facts_only"))
+        facts_only = bool(payload.get("facts_only") or metadata.get("facts_only"))
         sections = self._sections(payload, report_date)
         quality = payload.get("data_quality") or {}
         presentation_payload = dict(payload)
         presentation_payload["report_context"] = context
-        presentation = daily_presentation(presentation_payload, facts_only=facts_only)
+        presentation = daily_presentation(presentation_payload, kind="evening", facts_only=facts_only)
         from .report_summary import reader_briefing_summary
         presentation["alerts"] = reader_briefing_summary(presentation_payload, kind="evening", facts_only=facts_only)
         if presentation.get("suggestions") and not facts_only and not metadata.get("retrospective"):
-            presentation["suggestions"].append("明日安排暂定；以明早结合补齐的训练和昨夜恢复后的晨报为准。")
+            presentation["suggestions"].append("明日安排暂定，明早结合今晚的睡眠和补齐的训练记录再确认。")
         summary = []
         return ReportBriefing(
             period="evening",
@@ -61,7 +60,7 @@ class EveningBriefingEngine:
             data_quality=quality,
             **presentation,
             summary=summary,
-            sections=internal_sections([self._section(item) for item in sections]) + daily_display_sections(presentation_payload, facts_only=facts_only),
+            sections=internal_sections([self._section(item) for item in sections]) + daily_display_sections(presentation_payload, evening=True, facts_only=facts_only),
         ).model_dump(mode="json")
 
     def build(self, daily: Any, delivery_metadata: dict | None = None) -> ReportBriefing:
@@ -86,7 +85,7 @@ class EveningBriefingEngine:
             self._training_section(workouts, running, strength, (payload.get("report_context") or {}).get("timezone")),
             self._activity_section(payload),
             self._intraday_section(features, payload.get("report_context") or {}),
-            self._recovery_section(features, training),
+            self._load_section(training),
         ]
 
     @staticmethod
@@ -466,31 +465,9 @@ class EveningBriefingEngine:
             "interpretation": [], "limitations": unique(limitations),
         }
 
-    def _recovery_section(self, features: dict[str, Any], training: dict[str, Any]) -> dict[str, Any]:
-        sleep = features.get("sleep") or {}
-        hrv = features.get("hrv") or {}
-        recovery = features.get("recovery") or {}
+    @staticmethod
+    def _load_section(training: dict[str, Any]) -> dict[str, Any]:
         facts = []
-        if sleep.get("duration_minutes") is not None:
-            facts.append(f"昨夜睡眠时长 {minutes_text(sleep['duration_minutes'])}，这是前一晚恢复事实，不是今天训练后的测量。")
-        if hrv.get("value_ms") is not None:
-            facts.append(f"{metric_label(hrv.get('preferred_metric'))} {number(hrv['value_ms'])} 毫秒，{baseline_text(hrv.get('deviation'))}。")
-        if hrv.get("rhr_bpm") is not None:
-            facts.append(f"{metric_label(hrv.get('rhr_metric') or 'resting_hr')} {number(hrv['rhr_bpm'])} 次/分钟，{baseline_text(hrv.get('rhr_deviation'))}。")
-        if hrv.get("recent_7d_median_ms") is not None:
-            label = metric_label(hrv.get("preferred_metric"))
-            recent = f"近 7 日{label}中位数 {number(hrv['recent_7d_median_ms'])} 毫秒"
-            if hrv.get("previous_7d_median_ms") is not None:
-                recent += f"；前 7 日 {number(hrv['previous_7d_median_ms'])} 毫秒"
-            if hrv.get("recent_7d_change_percent") is not None:
-                recent += f"，变化 {hrv['recent_7d_change_percent']:+.1f}%"
-            facts.append(recent + "。")
-        state = recovery.get("state_label")
-        interpretation = [f"已有恢复信号的综合判定：{state}。"] if state else []
-        if recovery.get("positive_signal_labels"):
-            interpretation.append("相对有利的信号：" + "；".join(recovery["positive_signal_labels"]) + "。")
-        if recovery.get("negative_signal_labels"):
-            interpretation.append("需要留意的信号：" + "；".join(recovery["negative_signal_labels"]) + "。")
         burden = []
         if training.get("today_duration_minutes") is not None:
             burden.append(f"训练时长 {minutes_text(training['today_duration_minutes'])}")
@@ -505,7 +482,5 @@ class EveningBriefingEngine:
             if training.get("load_7d_change_percent") is not None:
                 load += f"，变化 {training['load_7d_change_percent']:+.1f}%"
             facts.append(load + "。")
-        if hrv.get("corroboration_affects_decision"):
-            interpretation.append("HRV 流之间存在分歧，有限解读以综合状态和其他有效信号为准。")
-        limitations = ["恢复背景不等于运动结束后的恢复实测，训练负荷变化也不直接代表训练效果。"] if burden else []
-        return {"key": "recovery", "title": "恢复背景与当天训练", "facts": facts or ["恢复背景数据不可用。"], "interpretation": interpretation, "limitations": limitations}
+        return {"key": "training_load", "title": "已记录的训练负荷", "facts": facts,
+                "interpretation": [], "limitations": []}

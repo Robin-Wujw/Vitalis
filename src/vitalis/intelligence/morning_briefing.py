@@ -33,6 +33,7 @@ from .report_presentation import (
     morning_action_label,
 )
 from .report_recorded_context import sleep_timing_lines
+from .report_review import morning_review
 from .report_summary import current_body_notice, reader_briefing_summary
 
 _ACTION_CHANGING_EVENTS = {
@@ -61,7 +62,8 @@ class MorningBriefingEngine:
             report_context["delivery_metadata"] = metadata
         presentation_payload = dict(payload)
         presentation_payload["report_context"] = report_context
-        presentation = daily_presentation(presentation_payload, morning=True)
+        presentation = daily_presentation(presentation_payload, kind="morning")
+        overnight = [] if metadata.get("retrospective") else morning_review(payload.get("features") or {})
         presentation["alerts"] = reader_briefing_summary(presentation_payload, kind="morning")
         presentation["findings"] = []
         observations = [fact for section in sections for fact in section["facts"]]
@@ -80,7 +82,7 @@ class MorningBriefingEngine:
             "report_context": report_context,
             **presentation,
             "summary": [],
-            "sections": [self._sleep_reading_section(payload)] + internal_sections(sections) + daily_coaching_sections(presentation_payload),
+            "sections": [self._sleep_reading_section(payload)] + internal_sections(sections) + overnight + daily_coaching_sections(presentation_payload),
             "observations": [{"text": item} for item in observations],
             "key_reasons": [{"text": item} for item in reasons],
             "cautions": cautions,
@@ -117,7 +119,7 @@ class MorningBriefingEngine:
         summary = [notice]
         presentation_payload = dict(payload)
         presentation_payload["report_context"] = report_context
-        presentation = daily_presentation(presentation_payload, morning=True, facts_only=True)
+        presentation = daily_presentation(presentation_payload, kind="morning", facts_only=True)
         return {
             "schema_version": "4.0",
             "charts": payload.get("charts") or [],
@@ -456,7 +458,7 @@ class MorningBriefingEngine:
         if isinstance(vitals.get("respiratory_rate"), (int, float)) and not isinstance(vitals.get("respiratory_rate"), bool):
             output.append(f"夜间呼吸频率 {number(vitals['respiratory_rate'])} 次/分钟")
         if isinstance(vitals.get("skin_temperature_delta_c"), (int, float)) and not isinstance(vitals.get("skin_temperature_delta_c"), bool):
-            output.append(f"夜间皮肤温度相对设备基线 {float(vitals['skin_temperature_delta_c']):+.1f} °C")
+            output.append(f"夜间皮肤温度相对设备基线 {float(vitals['skin_temperature_delta_c']):+.2f} °C")
         oxygen = vitals.get("oxygen") or {}
         if isinstance(oxygen.get("median_percent"), (int, float)) and not isinstance(oxygen.get("median_percent"), bool):
             coverage = []

@@ -918,9 +918,13 @@ class ProfileLoader:
                     raw.user_id, start_at, cutoff
                 )
             ]
-            for metric in ("stress", "hrv_rmssd", "hybrid_charge", "physical_charge", "mental_charge", "respiratory_rate"):
+            for metric in ("stress", "hrv_rmssd", "hybrid_charge", "physical_charge", "mental_charge"):
                 raw.chart_samples[metric] = [p for p in raw.series.get(metric, [])
                     if p.day == raw.day and isinstance(p.observed_at, datetime) and not p.is_daily_feature]
+            # Minute respiration is kept out of the daily analysis series.
+            raw.chart_samples["respiratory_rate"] = [
+                p for p in raw.sleep_window_samples if p.metric == "respiratory_rate" and p.day == raw.day
+            ]
         band_records = getattr(self.repo, "band_source_records", None)
         if callable(band_records):
             raw.chart_band_records = band_records(raw.user_id, start, raw.day, as_of=raw.as_of)

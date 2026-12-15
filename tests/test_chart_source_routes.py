@@ -50,6 +50,38 @@ def test_unknown_has_separate_route_not_account():
     assert next(r for r in chart.routes if r.kind=='unknown').state=='available'
 
 
+def test_respiration_cloud_track_is_distinct_from_both_devices_and_unverified_history():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from vitalis.intelligence.chart_routes import filter_chart
+    from vitalis.intelligence.charts import build_chart_bundle
+    from vitalis.intelligence.profile import ProfileLoader
+
+    raw = profile()
+    cloud = replace(sample(16, None, 'unknown', 'respiratory_rate'), unit='brpm',
+                    source_field='RespiratoryRate.measurements', qualification='vendor_recorded', fetched_at=raw.as_of)
+    watch = replace(cloud, value=14, device_id='WATCH0001', source_scope='device')
+    raw.sleep_window_samples = [cloud, watch, replace(cloud, day=date(2026, 10, 31))]
+    ProfileLoader(SimpleNamespace(heart_rate_minute_medians=lambda *args: []))._add_chart_inputs(raw, raw.day)
+    assert raw.chart_samples['respiratory_rate'] == [cloud, watch]
+    chart = build_chart_bundle(raw, raw.day, raw.day).charts[0]
+    route = next(r for r in chart.routes if r.kind == 'unknown')
+    assert route.label == 'Zepp 云端（不分设备）' and '设备标识' in route.reason
+    assert all(r.state == 'missing' for r in chart.routes if r.kind == 'account' or r.device_id == 'STRAP0002')
+    selected = filter_chart(chart, route.id)
+    assert len(selected.series) == len(selected.preview_series) == 1
+    assert selected.series[0].points[0].value == 16 and selected.series[0].device_id is None
+    assert selected.series[0].device_label == selected.preview_series[0].device_label == route.label
+    raw.chart_samples['respiratory_rate'] += [
+        replace(cloud, value=30, source_field=None),
+        replace(cloud, value=40, fetched_at=raw.as_of.replace(hour=1)),
+    ]
+    mixed = build_chart_bundle(raw, raw.day, raw.day).charts[0]
+    assert {r.label for r in mixed.routes if r.kind == 'unknown'} == {'设备归属未确认', 'Zepp 云端（不分设备）'}
+    assert filter_chart(mixed, route.id).series[0].points[0].value == 16
+
+
 def test_only_explicit_inventory_aliases_group_physical_device():
     from vitalis.intelligence.charts import build_chart_bundle
     raw=profile();raw.chart_samples={'heart_rate':[sample(60,'WATCH0001'),sample(61,'AABBCCDDEEFF'),sample(95,'AABBCC0011DDEEFF')]}

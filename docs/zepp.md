@@ -183,6 +183,9 @@ HRV 请求使用包含首尾两天的本地日期窗口，再转换成 UTC 毫�
 - `MergeStrategy.r` 调用 `p/J` 后写顶层 `summary.isMerged`，该标志说明 `data_hr` 心率与活动汇总已走 App 融合路径。睡眠必须独立检查 `summary.slp.isMerged`；`ss71/ut61/e471` 的睡眠写入与展示链支持这一独立标志，不能用顶层标志替代睡眠标志。
 - 已核实的 merged 结果保存为 `source_scope=user_fused`、`device_id=null`；原响应仍带设备标识时另存 `contributing_device_id`，不把账户结果重新分配给这台设备。不自行复刻未披露的融合算法。
 - readiness 的 App 记录须精确匹配 `eventType=readiness`、`subType=watch_score`、`deviceId=app` 与整数 `deviceSource=2`；若有 `deviceType`，也必须为整数 `2`，此时归 `user_summary`。APK 的 `qnx0` App 分支构造该身份，经 `bey0.h` 的 `ReadinessGroup`、`wqx0.b` 写出；写出字段不含 `deviceType`，`bey0.d` 明确检查 App 身份。这是特定记录形状的证据，不是“无设备 ID”或任意 `app` 字符串均可提升为账户结果。
+- `RespiratoryRate/real_data` 的设备来源只在上传前可见。手机同步时 `gs01` 将设备信息交给 `yr01` 写入 `RespiratoryRateRecord.source`。上传插件 `ct01` 调用 `HealthDailyRemotePlugin.S`，以 UTC 日起点为锚，每分钟写入一个读数，同一分钟后写入的值覆盖先写入的值。`ct01.a2` 只写 `measurements` 和 `timeZone`，后者的 `period/offset` 是时区分段。`UserEventRequest` 外层也没有设备字段。云端回读时 `HealthDailyRemotePlugin.i` 赋予 `VDevice` 虚拟来源。该序列无法恢复逐分钟硬件身份，也不证明两台设备都参与或采用何种选择规则。
+- 此版本的 Android Health Connect 写入路径也不足以区分 Balance 2 和 Helio Strap。`et01` 写呼吸记录时构造的 `Device` 只填类型，厂商与型号留空。`zb30.c` 经 `d930` 调用 `f930`，两款设备的 `sv00` 都属 `MILI`，`z9h` 对应的 `iig0`、`and1` 分别给出 `qv00.d`、`qv00.f`，映射后类型相同。不能据此推断用户已开启 Health Connect。
+- 解码呼吸分钟值时，完整日为 1,440 字节。第 `i` 字节对应事件 `timestamp + i` 分钟，缺测保留原位置，不再平移时区。主睡按本地入睡到醒来的半开区间裁切，可跨两个 UTC 日。已将原始事件与已存分钟记录逐项核对。[ZeppBridge 夜间轨迹](https://github.com/lingcang728/ZeppBridge/blob/f0b4de5fdae3f336585fef9dad49734e66fc3f8d/src-tauri/crates/core/src/storage/night_tracks.rs#L81-L96)同样只按时间截取呼吸频率。无设备标识的分钟记录保留 `unknown`，不能从同时间血氧、睡眠来源或设备目录推断设备。
 - `all_day_stress` 来自 App 的 `PressureRecord` 本地处理：按时槽、主设备优先级择取后，按 UTC 日上传；逐点只保留 `value/time`，日头取首条记录的来源。它是 `user_summary`、`qualification=vendor_selected`，原日头设备保存在 `contributing_device_id`，不能用该日头恢复整日逐点设备归属。被择除的单设备压力不能从此响应重建；尚未证实其它原始压力接口，不据此宣称设备不支持压力。
 
 ### 原始设备数据的采集缺口

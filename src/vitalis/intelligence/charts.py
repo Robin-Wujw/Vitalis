@@ -100,7 +100,14 @@ def _series(metric: str, label: str, points: list, start: datetime, end: datetim
             continue
         if _get(point, "is_daily_feature", False) or _get(point, "is_daily_summary", False):
             continue
-        groups[_identity(point)].append((stamp, value, point))
+        identity = _identity(point)
+        if metric == "respiratory_rate":
+            fetched_at = _datetime(_get(point, "fetched_at"))
+            if fetched_at is not None and not stamp <= fetched_at <= cutoff:
+                continue
+            # Never give an older unattributed point the first cloud record's evidence.
+            identity += (_get(point, "source_field"), _get(point, "qualification"))
+        groups[identity].append((stamp, value, point))
     output = []
     for identity, records in sorted(groups.items(), key=lambda p: str(p[0]))[:MAX_SERIES]:
         buckets = defaultdict(list)
@@ -115,7 +122,7 @@ def _series(metric: str, label: str, points: list, start: datetime, end: datetim
             timeline.append(ChartPoint(timestamp=datetime.fromtimestamp(epoch, UTC), value=round(median(values), 3),
                                        sample_count=len(values), minimum=min(values), maximum=max(values)))
             previous = epoch
-        source, scope, device, unit = identity
+        source, scope, device, unit = identity[:4]
         source_field = _get(records[0][2], "source_field")
         output.append(ChartSeries(
             key=_key(metric, identity), label=f"{label} · {source}" + (f" · {device}" if device else ""),

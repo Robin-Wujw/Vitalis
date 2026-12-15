@@ -1,10 +1,12 @@
 """Sleep-window observations supplement, never replace, the account analysis."""
+import base64
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from tests.test_recovery_display import _daily
+from vitalis.adapters.zepp.parser import ZeppParser
 from vitalis.application.report_sources import report_source_view
 from vitalis.intelligence.analyzers import OvernightVitalsAnalyzer, SleepAnalyzer
 from vitalis.intelligence.evening_briefing import EveningBriefingEngine
@@ -30,7 +32,7 @@ def sample(minute, value=96, device="unit-a", *, metric="spo2", **updates):
     return SimpleNamespace(**{**row, **updates})
 
 
-def analyze(samples, *, sleep_scope="user_fused", wake_time="07:00", models=None):
+def analyze(samples, *, sleep_scope="user_fused", wake_time="07:00", models=None, cutoff=CUTOFF):
     queried = []
 
     def rows(user_id, metric, start, end):
@@ -40,7 +42,7 @@ def analyze(samples, *, sleep_scope="user_fused", wake_time="07:00", models=None
         return [s for s in samples if s.metric == metric and start <= s.timestamp.replace(tzinfo=UTC) <= end]
 
     repo = SimpleNamespace(daily_features=lambda *a, **k: [], metric_sample_rows=rows)
-    raw = RawDailyProfile("synthetic", DAY, as_of=CUTOFF, timezone_name="Asia/Singapore",
+    raw = RawDailyProfile("synthetic", DAY, as_of=cutoff, timezone_name="Asia/Singapore",
         sleep_by_day={DAY: {"source": "zepp", "source_scope": sleep_scope, "bedtime": "23:00",
                             "wake_time": wake_time, "sleep_duration": 450}},
         device_models=models or {"UNIT-A": "腕表", "UNIT-B": "手环"})
@@ -98,13 +100,49 @@ def test_sleep_time_measurements_have_explicit_origins_and_do_not_spill_into_eve
     text = visible_text(render_report(morning, fmt).content, fmt)
     assert "血氧" in text and "中位数" in text and "腕表" in text and "手环" in text
     assert "96%" in text and "98%" in text and "40" in text and "30" in text
-    assert "呼吸频率" in text and "15 次/分" in text and "设备未标明" in text
+    assert "呼吸频率" in text and "15 次/分" in text and "Zepp 云端（不分设备）" in text
     assert "unit-a" not in text and "unit-b" not in text
     assert "血氧" not in visible_text(render_report(EveningBriefingEngine().build(raw), fmt).content, fmt)
     for flag in ("retrospective", "facts_only"):
         restricted = morning.model_dump(mode="json")
         restricted["delivery_metadata"] = {flag: True}
-        assert "设备未标明" not in render_report(restricted, fmt).content
+        assert "Zepp 云端（不分设备）" not in render_report(restricted, fmt).content
+
+
+def test_cloud_minutes_are_separate_from_explicit_device_and_account_sources():
+    rows = [sample(i, 14, None, metric="respiratory_rate") for i in range(20)]
+    rows += [sample(i, 16, "unit-a", metric="respiratory_rate") for i in range(20)]
+    rows += [sample(i, 15, None, metric="respiratory_rate", source_scope="user_fused") for i in range(20)]
+    observations = analyze(rows, models={"UNIT-A": "腕表"})["sleep_window_observations"]
+    assert {(r["source_scope"], r["device_label"], r["median"]) for r in observations} == {
+        ("unknown", "Zepp 云端（不分设备）", 14), ("device", "腕表", 16), ("user_fused", "Zepp 账户", 15),
+    }
+
+
+def test_utc_buckets_cross_local_midnight_and_keep_the_wake_day_cutoff():
+    midnight = END + timedelta(hours=1)  # 08:00 local
+    first, second = bytearray(1440), bytearray(1440)
+    first[899] = 40  # Before bedtime
+    first[900:910] = bytes([12]) * 10
+    first[-5:] = bytes([14]) * 5
+    second[:5] = bytes([16]) * 5
+    second[60] = 40  # At wake
+    items = [{"eventType": "RespiratoryRate", "subType": "real_data",
+              "timestamp": int(anchor.timestamp() * 1000),
+              "value": {"measurements": base64.b64encode(buf).decode(),
+                        "timeZone": [{"period": [0, 1439], "offset": 28800}]}}
+             for anchor, buf in [(midnight, second), (midnight - timedelta(days=1), first)]]
+    _, samples = ZeppParser.parse_wellness({"items": items}, "wellness:respiratory_rate:v2:synthetic")
+    assert len(samples) == 22
+    cutoff = midnight + timedelta(hours=2)
+    rows = [SimpleNamespace(**{**p.model_dump(), "timestamp": p.timestamp.replace(tzinfo=None),
+                              "fetched_at": cutoff, "source": "zepp"}) for p in samples]
+    result = analyze(rows, wake_time="09:00", cutoff=cutoff)["sleep_window_observations"]
+    assert len(result) == 1
+    obs = result[0]
+    assert obs["sample_count"] == 20 and obs["median"] == 13 and obs["window_minutes"] == 600
+    assert obs["source_scope"] == "unknown" and obs["device_id"] is None
+    assert obs["device_label"] == "Zepp 云端（不分设备）"
 
 
 def test_two_devices_with_the_same_name_remain_distinguishable():

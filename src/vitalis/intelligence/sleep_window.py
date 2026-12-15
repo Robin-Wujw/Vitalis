@@ -7,6 +7,7 @@ from statistics import median
 from vitalis.time import local_sleep_window
 
 from .contracts import SleepWindowObservation
+from .localization import ZEPP_CLOUD_RESPIRATION
 from .profile import RawDailyProfile, SeriesPoint, report_device_labels
 
 _STREAMS = {
@@ -30,8 +31,8 @@ def _eligible(p: SeriesPoint) -> bool:
         return False
     if p.source_scope == "device":
         return bool(p.device_id)
-    # Zepp also returns a minute respiratory series without a device identifier.
-    # Keep that limitation explicit. It cannot become a vendor account result.
+    # Zepp uploads one rate per minute without its local device identity.
+    # The cloud series alone does not establish an account fusion algorithm.
     return p.metric == "respiratory_rate" and not p.device_id and p.source_scope in {
         "unknown", "user_summary", "user_fused",
     }
@@ -68,7 +69,7 @@ def sleep_window_observations(raw: RawDailyProfile) -> list[SleepWindowObservati
                    if len({p.value for p in rows}) == 1]
         if len(samples) < 20:
             continue
-        label = labels.get(device) or ("Zepp · 设备未标明" if scope == "unknown" else "Zepp 账户")
+        label = labels.get(device) or (ZEPP_CLOUD_RESPIRATION if scope == "unknown" else "Zepp 账户")
         observations.append(SleepWindowObservation(
             metric=metric, unit=samples[0].unit, sleep_day=raw.day, source="zepp",
             source_scope=scope, device_id=device, device_label=label,

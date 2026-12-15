@@ -8,6 +8,7 @@ from .report_formatting import (
     baseline_text,
     date_text,
     evening_energy_lines,
+    evening_energy_selection,
     minutes_precise_text,
     minutes_text,
     number,
@@ -31,6 +32,9 @@ class EveningBriefingEngine:
     def build_payload(self, daily: Any, delivery_metadata: dict | None = None) -> dict[str, Any]:
         payload = payload_of(daily)
         context = dict(payload.get("report_context") or {})
+        signals = context.get("signals") or {}
+        if signals.get("calories"):
+            context["signals"] = {**signals, "calories": evening_energy_selection(signals["calories"])}
         metadata = delivery_metadata or payload.get("delivery_metadata") or context.get("delivery_metadata") or {}
         if metadata:
             context["delivery_metadata"] = dict(metadata)

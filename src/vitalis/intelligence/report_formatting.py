@@ -239,35 +239,35 @@ def energy_label(role: str | None) -> str:
     }.get(role or "unspecified", "设备估算热量（统计范围待确认）")
 
 
+def evening_energy_selection(records: list[dict]) -> list[dict]:
+    """Choose one Zepp daily estimate without changing unrelated facts or the saved input."""
+    eligible = {"user_summary": [], "user_fused": []}
+    estimates = set()
+    for index, item in enumerate(records):
+        source = item.get("provenance") or item
+        scope = source.get("source_scope")
+        if (item.get("metric") != "calories" or item.get("unit") != "kcal"
+                or item.get("role") not in {None, "unspecified"}
+                or source.get("source") != "zepp" or source.get("device_id") or scope not in eligible):
+            continue
+        estimates.add(index)
+        value = item.get("value")
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and value >= 0:
+            eligible[scope].append(index)
+    for group in eligible.values():  # Prefer the account summary, then the fused activity record.
+        if group and len({records[i]["value"] for i in group}) == 1:
+            estimates.remove(group[0])
+            break
+    return [item for index, item in enumerate(records) if index not in estimates]
+
+
 def evening_energy_lines(energy: list[dict]) -> list[str]:
-    """Pair only the two unclassified Zepp account estimates for this activity day."""
-    lines, daily, fused = [], [], []
-    for item in energy:
+    lines = []
+    for item in evening_energy_selection(energy):
         role, value = item.get("role"), item.get("value")
         if role == "workout" or not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value):
             continue
         shown = value_with_unit(value, item.get("unit"))
-        if not shown:
-            continue
-        source = item.get("provenance") or {}
-        if (role == "unspecified" and item.get("metric") == "calories" and item.get("unit") == "kcal"
-                and source.get("source") == "zepp" and not source.get("device_id")):
-            origin = source.get("source_scope"), item.get("source_field")
-            if origin == ("user_summary", "totalCalories"):
-                daily.append((len(lines), value, shown))
-            elif origin == ("user_fused", "activity.calories"):
-                fused.append((len(lines), value, shown))
-        lines.append(f"{energy_label(role)} {shown}")
-
-    if len(daily) == len(fused) == 1:
-        i, daily_value, summary = daily[0]
-        j, fused_value, activity = fused[0]
-        if daily_value == fused_value:
-            detail = f"{summary}（Zepp 日汇总与融合记录一致）"
-        else:
-            if summary == activity:  # Preserve differences hidden by ordinary display rounding.
-                summary, activity = f"{daily_value:,} 千卡", f"{fused_value:,} 千卡"
-            detail = f"Zepp 日汇总 {summary}，融合记录 {activity}，两者不相加"
-        lines[min(i, j)] = f"{energy_label('unspecified')} {detail}"
-        del lines[max(i, j)]
+        if shown:
+            lines.append(f"{energy_label(role)} {shown}")
     return lines

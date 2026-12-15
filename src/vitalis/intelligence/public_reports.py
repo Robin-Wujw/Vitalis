@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from .report_formatting import energy_label, metric_label, number, payload_of, timestamp_text, unique
+from .report_formatting import energy_label, evening_energy_selection, metric_label, number, payload_of, timestamp_text, unique
 from .report_presentation import daily_profile_presentation, measured_metrics
 from .report_review import REVIEWS_BY_PERIOD, REVIEW_SECTIONS
 
@@ -784,7 +784,7 @@ def to_public_report_view(value: Any, kind: PublicKind | None = None) -> PublicR
     recorded_metrics = {item["metric"] for item in recorded}
     facts = [item for item in facts if item["metric"] not in recorded_metrics] + recorded
     if inferred == "evening":
-        facts = [item for item in facts if item.get("calendar_semantics") != "sleep_day"
+        facts = [item for item in evening_energy_selection(facts) if item.get("calendar_semantics") != "sleep_day"
                  and _theme(str(item["metric"])) not in {"sleep", "recovery"}]
     grouped: dict[str, list[dict[str, Any]]] = {theme: [] for theme in _THEMES}
     for fact in facts:

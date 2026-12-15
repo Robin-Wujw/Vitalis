@@ -225,7 +225,7 @@ def test_incomplete_evening_keeps_readings_together_without_a_fragment_of_a_tabl
     assert windows[-1]["metrics"]["heart_rate"]["reason"] == "insufficient_current_samples"
 
 
-def test_evening_partial_median_has_its_actual_span_but_no_baseline_or_alarm():
+def test_evening_partial_median_keeps_sampling_details_out_of_the_briefing():
     raw = review(elevated=False)
     daytime = raw["features"]["recovery"]["daytime"]
     daytime.update(status="INSUFFICIENT_DATA", timezone="Asia/Singapore", summary=None)
@@ -240,10 +240,13 @@ def test_evening_partial_median_has_its_actual_span_but_no_baseline_or_alarm():
     report = EveningBriefingEngine().build_payload(raw)
     for fmt in ("html", "markdown"):
         text = visible_text(render_report(report, fmt).content, fmt)
-        assert "上午 72" in text and "下午 89" in text and "14:10–16:52" in text and "16 分钟" in text
+        assert "上午 72 · 下午 89" in text
+        assert all(x not in text for x in ("仅统计", "14:10–16:52", "16 分钟"))
         assert all(x not in text for x in ("午间", "偏高", "平时 72", "近 28 天", "14:00–18:00"))
         for restriction in ("facts_only", "retrospective"):
             assert "下午 89" not in render_report({**report, "delivery_metadata": {restriction: True}}, fmt).content
+    assert windows[2]["metrics"]["heart_rate"]["partial_observation"]["observed_minutes"] == 16
+    assert "仅统计" not in to_public_report_view(report).model_dump_json()
 
 
 def test_evening_highlights_a_marked_low_window_without_overriding_an_alert():

@@ -4,7 +4,7 @@ from __future__ import annotations
 from math import isfinite
 
 from .daytime import DAYTIME_WINDOWS
-from .report_formatting import number, timestamp_text
+from .report_formatting import number
 
 
 DAYTIME_SECTIONS = {"display_daytime", "display_daytime_context"}
@@ -134,7 +134,7 @@ _SLOTS = {f"{a:02}:00–{b:02}:00": label for (a, b), label in
 
 def _observed_heart_rates(daytime: dict) -> dict | None:
     """Keep sparse readings together and separate from a full comparison table."""
-    readings, notes = [], []
+    readings = []
     for window in daytime["windows"]:
         label = _SLOTS.get(window.get("window_label"))
         point = (window.get("metrics") or {}).get("heart_rate") or {}
@@ -143,12 +143,8 @@ def _observed_heart_rates(daytime: dict) -> dict | None:
         if point.get("status") == "INSUFFICIENT_DATA" and point.get("reason") == "insufficient_current_samples":
             point = point.get("partial_observation") or {}
             minutes = point.get("observed_minutes")
-            clocks = [timestamp_text(point.get(key), daytime.get("timezone"), short=True)
-                      for key in ("first_observed_at", "observed_at")]
-            if (not _valid_days(minutes) or minutes < 2 or not daytime.get("timezone")
-                    or "时间未确认" in clocks or point.get("unit") != "bpm" or not _numeric(point.get("value"))):
+            if not _valid_days(minutes) or minutes < 2:
                 continue
-            notes.append(f"{label}仅统计 {clocks[0][-5:]}–{clocks[1][-5:]} 有记录的 {minutes} 分钟。")
         elif not ((point.get("status") == "AVAILABLE" and point.get("direction") == "near")
                   or (point.get("status") == "INSUFFICIENT_DATA" and point.get("reason") == "insufficient_reference_days")):
             continue
@@ -157,7 +153,7 @@ def _observed_heart_rates(daytime: dict) -> dict | None:
     if not readings:
         return None
     return {"key": "display_daytime_context", "title": "已记录时段的心率中位数（次/分）",
-            "facts": [], "interpretation": [" · ".join(readings)], "limitations": notes, "display": True}
+            "facts": [], "interpretation": [" · ".join(readings)], "limitations": [], "display": True}
 
 
 def _daytime_section(daytime: dict, *, evening: bool) -> dict | None:

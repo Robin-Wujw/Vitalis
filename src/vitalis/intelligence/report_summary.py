@@ -92,8 +92,12 @@ def _plan_summary(raw: dict[str, Any], kind: str, *, load_notice: str | None) ->
         stops = [str(item).split("。", 1)[0] for item in primary.get("stop_conditions") or [] if item]
         return f"训练限制：{stops[0]}。" if stops else "先遵守现有训练限制，不要加练。"
     if action == "REST" or primary.get("session_type") == "REST":
+        if kind == "evening":
+            return "今晚安排休息，不加练，也不用为了达标推迟上床。"
         return f"{when}安排休息，先别加练。"
     if action == "RECOVERY" or primary.get("session_type") == "RECOVERY":
+        if kind == "evening":
+            return "今晚不加练，睡前放松、按时休息。没做完的恢复活动不用补。"
         return f"{when}只安排恢复活动，不加练。"
     if load_notice:
         return f"{load_notice}，累了就适当休息。"

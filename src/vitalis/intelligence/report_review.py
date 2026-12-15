@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from math import isfinite
 
-from .report_formatting import number
+from .daytime import DAYTIME_WINDOWS
+from .report_formatting import number, timestamp_text
 
 
 DAYTIME_SECTIONS = {"display_daytime", "display_daytime_context"}
@@ -114,6 +115,12 @@ def morning_review(features: dict) -> list[dict]:
             reference += f" · 前一晚 {previous:+.2f} ℃"
         rows.append(f"皮温偏差｜{current:+.2f} ℃｜{reference}")
     summary = _night_summary(course)
+    # The multi-signal alert can clear while a single morning card is still
+    # outside its own range. Keep any personal caveat attached to the summary.
+    if course.get("state") == "BACK_IN_RANGE":
+        summary = summary.replace("可比的夜间指标已连续两晚回到个人范围", "近两晚均未再触发多项指标偏离提醒")
+    elif course.get("state") == "RETURNING":
+        summary = summary.replace("可比的夜间指标回到个人范围，目前只观察到一晚", "昨夜未再触发多项指标偏离提醒")
     sections = []
     if rows or summary:
         sections.append({"key": "display_overnight", "title": "昨夜身体变化", "facts": rows,
@@ -121,12 +128,53 @@ def morning_review(features: dict) -> list[dict]:
     return sections + _sleep_samples(features)
 
 
-def _daytime_section(daytime: dict) -> dict | None:
+_SLOTS = {f"{a:02}:00–{b:02}:00": label for (a, b), label in
+          zip(DAYTIME_WINDOWS, ("上午", "午间", "下午", "晚间"), strict=True)}
+
+
+def _observed_heart_rates(daytime: dict) -> dict | None:
+    """Keep sparse readings together and separate from a full comparison table."""
+    readings, notes = [], []
+    for window in daytime["windows"]:
+        label = _SLOTS.get(window.get("window_label"))
+        point = (window.get("metrics") or {}).get("heart_rate") or {}
+        if not label:
+            continue
+        if point.get("status") == "INSUFFICIENT_DATA" and point.get("reason") == "insufficient_current_samples":
+            point = point.get("partial_observation") or {}
+            minutes = point.get("observed_minutes")
+            clocks = [timestamp_text(point.get(key), daytime.get("timezone"), short=True)
+                      for key in ("first_observed_at", "observed_at")]
+            if (not _valid_days(minutes) or minutes < 2 or not daytime.get("timezone")
+                    or "时间未确认" in clocks or point.get("unit") != "bpm" or not _numeric(point.get("value"))):
+                continue
+            notes.append(f"{label}仅统计 {clocks[0][-5:]}–{clocks[1][-5:]} 有记录的 {minutes} 分钟。")
+        elif not ((point.get("status") == "AVAILABLE" and point.get("direction") == "near")
+                  or (point.get("status") == "INSUFFICIENT_DATA" and point.get("reason") == "insufficient_reference_days")):
+            continue
+        if point.get("unit") == "bpm" and _numeric(point.get("value")):
+            readings.append(f"{label} {number(point['value'])}")
+    if not readings:
+        return None
+    return {"key": "display_daytime_context", "title": "已记录时段的心率中位数（次/分）",
+            "facts": [], "interpretation": [" · ".join(readings)], "limitations": notes, "display": True}
+
+
+def _daytime_section(daytime: dict, *, evening: bool) -> dict | None:
     """Keep the chosen alert or the complete ordered set of comparable heart-rate periods."""
-    if daytime.get("status") != "AVAILABLE" or not _valid_days(daytime.get("window_days")):
+    if not _valid_days(daytime.get("window_days")):
         return None
     windows = daytime.get("windows") or []
+    if daytime.get("status") != "AVAILABLE":
+        if evening and daytime.get("status") == "INSUFFICIENT_DATA" and windows:
+            return _observed_heart_rates(daytime)
+        return None
     alert = next((w for w in reversed(windows) if w.get("elevated")), None)
+    lower = None
+    if evening and not alert:
+        lower = next((w for w in reversed(windows)
+                      if ((w.get("metrics") or {}).get("heart_rate") or {}).get("direction") == "below"), None)
+        alert = lower
     rows, labels = [], []
     for window in [alert] if alert else windows:
         for metric in window.get("elevated") or ["heart_rate"]:
@@ -137,17 +185,19 @@ def _daytime_section(daytime: dict) -> dict | None:
             if (point.get("status") != "AVAILABLE" or point.get("unit") != ("bpm" if heart else "score")
                     or not _valid_days(point.get("reference_days")) or point["reference_days"] > daytime["window_days"]
                     or not all(_numeric(point.get(k)) for k in ("value", "reference"))
-                    or point.get("direction") not in ({"above"} if alert else {"near", "below"})):
+                    or point.get("direction") not in ({"below"} if lower else {"above"} if alert else {"near", "below"})):
                 continue
             labels.append("心率" if heart else "压力")
             label = ("心率中位数" if heart else "Zepp 压力") if alert else window["window_label"]
             value = f"{number(point['value'], 2)} {'次/分' if heart else '分'}"
             reference = f"平时 {number(point['reference'], 2)}（{point['reference_days']} 天）"
             rows.append(f"{label}｜{value}｜{reference}")
+    if evening and not alert and (len(rows) != len(_SLOTS) or [w.get("window_label") for w in windows] != list(_SLOTS)):
+        return _observed_heart_rates(daytime) if windows else None
     if not rows:
         return None
     if alert:
-        title = f"{alert['window_label']} · {'和'.join(labels)}偏高"
+        title = f"{alert['window_label']} · {'和'.join(labels)}{'低于平时' if lower else '偏高'}"
         note = "两项读数可能相关，也会受活动影响。" if len(rows) == 2 else "日常活动也会影响读数。"
     else:
         title = "分时心率中位数"
@@ -157,13 +207,13 @@ def _daytime_section(daytime: dict) -> dict | None:
             "facts": rows, "interpretation": [], "limitations": limits, "display": True}
 
 
-def daytime_review(features: dict) -> list[dict]:
+def daytime_review(features: dict, *, evening: bool = False) -> list[dict]:
     """Even a quiet evening can have comparable, completed daytime windows."""
     daytime = (features.get("recovery") or {}).get("daytime") or {}
     if "windows" not in daytime and daytime.get("summary") and daytime.get("status") in {None, "AVAILABLE"}:
         return [{"key": "display_daytime", "title": "日间变化", "facts": [],
                  "interpretation": [daytime["summary"]], "limitations": [], "display": True}]
-    day = _daytime_section(daytime)
+    day = _daytime_section(daytime, evening=evening)
     return [day] if day else []
 
 

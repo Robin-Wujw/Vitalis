@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from vitalis.adapters.persistence import HealthRepository, session_scope
 from vitalis.bootstrap import get_intelligence_command
+from vitalis.domain import DailyMetric
 from vitalis.domain.models import Workout
 from vitalis.intelligence.evening_briefing import EveningBriefingEngine
 from vitalis.intelligence.morning_briefing import MorningBriefingEngine
@@ -72,6 +73,43 @@ def test_morning_compares_late_training_to_sent_evening_even_after_reanalysis():
         assert delivery.status == "accepted" and delivery.analysis_run_id == sent.run.id
 
 
+@pytest.mark.parametrize("status,scope,steps,shown", [
+    ("accepted", "user_summary", 6200, True), ("delivered", "user_summary", 3500, True),
+    ("accepted", "user_summary", 4000, False), ("accepted", "user_fused", 6200, False),
+    ("uncertain", "user_summary", 6200, False),
+])
+def test_morning_only_mentions_a_revision_to_the_same_sent_step_total(status, scope, steps, shown):
+    user = f"synthetic-steps-{uuid4().hex}"
+    def record(value, source_scope, stamp):
+        return DailyMetric(user_id=user, date=DAY, metric="steps", value=value, unit="steps",
+                           source_scope=source_scope, fetched_at=stamp)
+    with session_scope() as db:
+        repo = HealthRepository(db)
+        repo.upsert_user(user)
+        repo.bind_source_mode(user, "mock")
+        repo.save_daily_metrics([record(4000, scope, EVENING)])
+    sent = get_intelligence_command(now_factory=lambda: EVENING).analyze(user, DAY)
+    with session_scope() as db:
+        repo = HealthRepository(db)
+        delivery = repo.enqueue_notification_delivery(user, sent.run.id, "evening", DAY)
+        delivery.status, delivery.provider_id = status, "synthetic"
+        repo.save_daily_metrics([record(steps, "user_summary", MORNING)])
+    result = get_intelligence_command(now_factory=lambda: MORNING).analyze(user, DAY + timedelta(days=1))
+    context = result.daily.report_context
+    assert ("late_step_update" in context) == shown
+    if shown:
+        assert context["late_step_update"]["previous_analysis_run_id"] == sent.run.id
+        assert context["late_step_update"]["calendar_semantics"] == "activity_day"
+    report = MorningBriefingEngine().build_payload(result.daily)
+    for fmt in ("markdown", "html"):
+        text = render_report(report, fmt).content
+        assert ("昨日步数" in text) == shown
+        if shown:
+            assert f"4,000 步更新为 {steps:,} 步" in text
+        assert "昨天的活动" not in text and "多走" not in text
+        assert "昨日步数" not in render_report({**report, "delivery_metadata": {"retrospective": True}}, fmt).content
+
+
 def _workout(key="one", **overrides):
     return {"workout_id": key, "source": "zepp", "date": DAY.isoformat(),
             "started_at": "2026-10-17T14:30:00Z", "duration_minutes": 50,
@@ -87,6 +125,35 @@ def _comparison(previous, current, **overrides):
         user_id="owner", day=DAY + timedelta(days=1), as_of=MORNING,
         workouts=current, previous=baseline,
     )
+
+
+def test_same_instant_in_different_timezones_preserves_the_step_update():
+    from vitalis.intelligence.training_updates import compare_evening_steps
+
+    point = {"metric": "steps", "value": 120, "unit": "steps", "observed_at": DAY.isoformat(),
+             "provenance": {"source": "zepp", "source_scope": "user_fused"}}
+    previous = {"user_id": "owner", "date": DAY.isoformat(), "analysis_run_id": "sent",
+                "as_of": EVENING.isoformat(), "steps": point}
+    current = {"user_id": "owner", "date": DAY.isoformat(), "as_of": MORNING.isoformat(),
+               "activity": {"steps": dict(point, value=240)}}
+    local = MORNING.astimezone(timezone(timedelta(hours=8)))
+    args = dict(user_id="owner", day=DAY + timedelta(days=1), as_of=local, previous=previous)
+    assert compare_evening_steps(activity=current, **args)["value"] == 240
+    for bad in ("", EVENING.isoformat(), local.replace(tzinfo=None).isoformat()):
+        assert compare_evening_steps(activity=dict(current, as_of=bad), **args) is None
+
+
+def test_equal_late_sessions_are_not_lost_when_morning_omits_yesterdays_full_workouts():
+    from tests.test_report_content import synthetic_daily_fixture
+
+    raw = synthetic_daily_fixture("complete")
+    raw["date"] = "2026-10-18"
+    workouts = [_workout("first", started_at="2026-10-17T07:00:00Z"), _workout("second")]
+    raw["features"]["training"]["recent_workouts"] = workouts
+    raw["report_context"]["late_training_updates"] = _comparison([], workouts)
+    text = render_report(MorningBriefingEngine().build_payload(raw)).content
+    assert "较昨晚晚报补入力量训练共 2 场，每场 50 分钟" in text
+    assert "昨天已记录的训练" not in text
 
 
 def test_training_comparison_keeps_source_identity_and_measured_changes_only():
@@ -168,7 +235,7 @@ def test_unsent_or_uncertain_report_is_not_a_sent_training_baseline(status):
         repo = HealthRepository(db)
         repo.enqueue_notification_delivery(user, result.run.id, "evening", DAY).status = status
         db.flush()
-        assert repo.sent_evening_training(user, DAY, as_of=MORNING) is None
+        assert repo.sent_evening_report(user, DAY, as_of=MORNING) is None
 
 
 def test_evening_states_scope_and_keeps_next_day_advice_provisional():

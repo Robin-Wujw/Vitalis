@@ -7,7 +7,7 @@ from .contracts import ReportBriefing
 from .report_formatting import (
     baseline_text,
     date_text,
-    energy_label,
+    evening_energy_lines,
     minutes_precise_text,
     minutes_text,
     number,
@@ -17,7 +17,6 @@ from .report_formatting import (
     repetitions_text,
     timestamp_text,
     unique,
-    value_with_unit,
 )
 from .report_presentation import (
     daily_display_sections,
@@ -371,12 +370,7 @@ class EveningBriefingEngine:
                     relation = "高于" if direction == "above" else "低于"
                     interpretation.append(f"本日{label}{relation}自己的近期同口径水平。")
         energies = activity.get("energy") or []
-        for item in energies:
-            if item.get("role") == "workout":
-                continue
-            shown = value_with_unit(item.get("value"), item.get("unit"))
-            if shown is not None:
-                facts.append(f"{energy_label(item.get('role'))} {shown}。")
+        facts.extend(f"{line}。" for line in evening_energy_lines(energies))
         if not facts:
             facts.append("当天没有可用的步数、距离、活动时长或热量观测。")
         labels = {

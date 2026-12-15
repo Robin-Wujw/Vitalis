@@ -196,6 +196,7 @@ def test_metric_window_summaries_aggregate_minutes_and_provenance_in_sql():
             ("heart_rate", "stress"),
             NOW - timedelta(hours=2),
             NOW + timedelta(minutes=1),
+            as_of=NOW + timedelta(minutes=1),
         )
 
     heart_rate = next(item for item in rows if item["metric"] == "heart_rate")

@@ -229,7 +229,7 @@ class IntelligenceCommand:
                     timezone_name=self._timezone,
                 )
                 identity = repo.identity_context(user_id)
-                previous_evening_training = repo.sent_evening_training(
+                previous_evening_report = repo.sent_evening_report(
                     user_id, target - timedelta(days=1), as_of=run.started_at,
                 )
                 response_feedback = repo.subjective_feedback(
@@ -278,7 +278,7 @@ class IntelligenceCommand:
                 AnalysisDataset(
                     raw=raw,
                     identity=identity,
-                    previous_evening_training=previous_evening_training,
+                    previous_evening_report=previous_evening_report,
                     response_feedback=tuple(response_feedback),
                     weekly_feedback=tuple(weekly_feedback),
                     monthly_feedback=tuple(monthly_feedback),

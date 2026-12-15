@@ -95,6 +95,41 @@ def test_samples_in_a_burst_do_not_outweigh_independent_minutes():
     assert heart(raw)["direction"] == "near" and daytime_summary(raw)["summary"] is None
 
 
+def test_partial_current_stream_is_descriptive_only_and_never_a_reference():
+    raw = profile(days=13)
+    raw.daytime_windows = raw.daytime_windows[1:]
+    for offset in (0, 14):
+        rows = samples(offset, value=115)[:-2]  # Only one minute in the last half hour.
+        raw.daytime_windows.extend(summarize_daytime_samples(rows, ZONE, keep_partial=True))
+    point = heart(raw)
+    assert point["status"] == "INSUFFICIENT_DATA" and point["direction"] is None and "reference" not in point
+    assert point["reason"] == "insufficient_current_samples"
+    measured = point["partial_observation"]
+    assert measured["value"] == 115 and measured["observed_minutes"] == measured["sample_count"] == 16
+    assert measured["observed_at"] == at(0, 11, 30).isoformat() and measured["expected_minutes"] == 180
+    assert measured["source_field"] == "band_data.data_hr" and measured["fetched_at"] == raw.as_of.isoformat()
+    assert daytime_summary(raw, show_context=True)["summary"] is None
+    raw.daytime_windows.extend(summarize_daytime_samples(samples(0), ZONE))
+    assert heart(raw)["reference_days"] == 13
+    assert "partial_observation" not in heart(raw)
+
+
+def test_partial_observations_exclude_training_ambiguity_and_late_data():
+    raw = profile(days=0)
+    raw.daytime_windows = summarize_daytime_samples(samples(0)[:-2], ZONE, keep_partial=True)
+    point, = raw.daytime_windows
+    for extra in ({"fetched_at": at(0, 13)}, {"source_scope": "device"}, {"day": DAY - timedelta(days=1)}):
+        raw.daytime_windows = [replace(point, **extra)]
+        assert "partial_observation" not in heart(raw)
+    raw.daytime_windows = [point, replace(point, source_scope="user_summary")]
+    assert "partial_observation" not in heart(raw)
+    raw.daytime_windows = [point]
+    raw.workouts = [{"source": "zepp", "started_at": at(0, 10), "data": {"duration": 10}}]
+    assert "partial_observation" not in heart(raw)
+    assert not summarize_daytime_samples(samples(0)[:1] * 20, ZONE, keep_partial=True)
+    assert not summarize_daytime_samples(samples(0, metric="stress")[:4], ZONE, keep_partial=True)
+
+
 def test_workout_and_recovery_window_exclude_current_or_reference_day():
     raw = profile()
     workout = {"source": "zepp", "started_at": at(0, 7, 31), "data": {"duration": 30}}
@@ -154,6 +189,26 @@ def test_no_queries_until_a_window_has_closed_and_no_history_without_today(monke
         raw.as_of = at(0, 12)
         loader._add_daytime_windows(raw, DAY - timedelta(days=179))
         assert [call[1] for call in calls] == ["heart_rate", "stress"]
+
+
+def test_evening_last_sample_and_partial_median_use_the_same_fetch_cutoff():
+    user = "partial-evening-synthetic"
+    with session_scope() as db:
+        repo = HealthRepository(db)
+        repo.upsert_user(user)
+        rows = [r.model_copy(update={"user_id": user}) for r in samples(0, 14, 18)]
+        rows[-2:] = [r.model_copy(update={"fetched_at": at(0, 21, 5)}) for r in rows[-2:]]
+        repo.save_metric_samples(rows)
+        loader = ProfileLoader(repo)
+        for cutoff, expected in [(at(0, 21), 30), (at(0, 21, 5), 50)]:
+            raw = RawDailyProfile(user, DAY, cutoff, ZONE)
+            loader._add_sample_window_summaries(raw)
+            loader._add_daytime_windows(raw, DAY)
+            latest = raw.sample_window_summaries["heart_rate"].last_observed_at
+            assert latest.replace(tzinfo=UTC) == at(0, 17, expected)
+            point = daytime_summary(report_source_view(raw))["windows"][2]["metrics"]["heart_rate"]
+            assert ("partial_observation" in point) == (expected == 30)
+        db.rollback()
 
 
 def test_default_profile_reads_qualified_minutes_by_index_without_leaking_into_sleep():

@@ -222,7 +222,6 @@ _NEXT_HEADINGS = {"daily": "下一步", "evening": "明日重点", "weekly": "�
 # Reading reports show the engine-curated sections for their own period. Audit
 # listings (versions, sample counts, every saved fact) stay in the API payload.
 _PERIOD_SECTIONS = {
-    "morning": {"yesterday_activity", "observed_training"},
     "weekly": {"sleep_recovery", "training"},
     "monthly": {"sleep_recovery", "associations"},
 }

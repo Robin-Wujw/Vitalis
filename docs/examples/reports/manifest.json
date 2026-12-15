@@ -11,14 +11,14 @@
         "media_type": "text/markdown",
         "template": "markdown",
         "renderer_version": "9.0",
-        "content_sha256": "126067458dfcdbb9367ed75af6c9551ddeeb877ee27a876d48a1c9ad3d6da250"
+        "content_sha256": "c25c37feb2c6d12fb9d9bee18699fdfdd316ab23ee16459d374065117b041a6c"
       },
       "html": {
         "title": "Vitalis 晨报 · 今天安排：恢复性活动",
         "media_type": "text/html",
         "template": "html",
         "renderer_version": "9.0",
-        "content_sha256": "15a72d9735fc24d0eda03d4028f4f2152011e033c2738a519f255cc8a72499b5"
+        "content_sha256": "d8286439deaa191accbfbbd2bd74319961eedae34d2a1e4aea29fab703451c6e"
       }
     },
     "daily": {
@@ -43,14 +43,14 @@
         "media_type": "text/markdown",
         "template": "markdown",
         "renderer_version": "9.0",
-        "content_sha256": "8dd0189cd8b124d41cfb897e1c1a0886ee38458776e24aa6a37ebcfcdf21c2b4"
+        "content_sha256": "b7e7249e83da887fd8617ffe0e15ec2b43cb60d8d4ca19d00848f5b21d5f0c86"
       },
       "html": {
         "title": "Vitalis 晚报 · 二头肌弯举总次数增加",
         "media_type": "text/html",
         "template": "html",
         "renderer_version": "9.0",
-        "content_sha256": "b6d8e618b81327bcf1fd48932d8e6a930ddb63336c1f17dd36eaa1b4c15c364f"
+        "content_sha256": "660fb2613bd29e21073f1ee3e182b1a85c1052f6d564d17ae0c8cd9032a3b342"
       }
     },
     "weekly": {

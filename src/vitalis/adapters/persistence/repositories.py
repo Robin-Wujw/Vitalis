@@ -1607,6 +1607,8 @@ class HealthRepository:
         metrics: tuple[str, ...],
         start: datetime,
         end: datetime,
+        *,
+        as_of: datetime,
     ) -> list[dict]:
         """Aggregate a bounded single-local-day metric window in SQL.
 
@@ -1655,6 +1657,7 @@ class HealthRepository:
                 orm.MetricSample.metric.in_(requested),
                 orm.MetricSample.timestamp >= start_utc,
                 orm.MetricSample.timestamp < end_utc,
+                or_(orm.MetricSample.fetched_at.is_(None), orm.MetricSample.fetched_at <= _naive_utc(as_of)),
             )
             .group_by(
                 orm.MetricSample.metric,
@@ -6325,7 +6328,7 @@ class HealthRepository:
             orm.NotificationDelivery.period == period,
         )).scalar_one_or_none()
 
-    def sent_evening_training(self, user_id: str, day: date, *, as_of: datetime) -> dict | None:
+    def sent_evening_report(self, user_id: str, day: date, *, as_of: datetime) -> dict | None:
         """Read the immutable input actually accepted by the channel, even if stale.
 
         This is a comparison reference, not a current report query. Reanalysis
@@ -6350,14 +6353,13 @@ class HealthRepository:
         if snapshot is None:
             return None
         payload = snapshot.payload
-        workouts = ((payload.get("features") or {}).get("training") or {}).get("recent_workouts")
-        if not isinstance(workouts, list):
-            return None
+        features = payload.get("features") or {}
         return {
             "user_id": user_id, "date": day.isoformat(),
             "analysis_run_id": snapshot.analysis_run_id,
             "as_of": (payload.get("report_context") or {}).get("as_of"),
-            "workouts": workouts,
+            "workouts": (features.get("training") or {}).get("recent_workouts"),
+            "steps": (features.get("activity") or {}).get("steps"),
         }
 
     def notification_deliveries(

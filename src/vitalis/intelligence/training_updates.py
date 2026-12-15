@@ -1,8 +1,9 @@
-"""Compare saved training facts with the prior evening's immutable delivery input."""
+"""Compare activity and training with the prior evening's immutable delivery input."""
 from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date, datetime, timedelta
+from math import isfinite
 from typing import Any
 
 
@@ -40,22 +41,63 @@ def _late_recovery(item: dict, previous: dict, since: datetime, until: datetime)
     return result
 
 
+def _evening_cutoff(previous: dict | None, user_id: str, yesterday: str, as_of: datetime) -> datetime | None:
+    if (not previous or previous.get("user_id") != user_id
+            or previous.get("date") != yesterday
+            or not previous.get("analysis_run_id")):
+        return None
+    try:
+        prior_as_of = datetime.fromisoformat(str(previous.get("as_of")).replace("Z", "+00:00"))
+        return prior_as_of if prior_as_of.tzinfo and prior_as_of <= as_of else None
+    except (ValueError, TypeError):
+        return None
+
+
+def compare_evening_steps(
+    *, user_id: str, day: date, as_of: datetime, activity: dict | None, previous: dict | None,
+) -> dict | None:
+    """A changed activity-day total says nothing about when the steps occurred."""
+    yesterday = (day - timedelta(days=1)).isoformat()
+    prior = _evening_cutoff(previous, user_id, yesterday, as_of)
+    if (not prior or prior >= as_of or not activity or activity.get("user_id") != user_id
+            or activity.get("date") != yesterday):
+        return None
+    try:
+        if datetime.fromisoformat(str(activity.get("as_of"))) != as_of:
+            return None
+    except ValueError:
+        return None
+    old = previous.get("steps") or {}
+    new = (activity.get("activity") or {}).get("steps") or {}
+    source = old.get("provenance") or {}
+    if (source.get("source") != "zepp" or source.get("device_id")
+            or source.get("source_scope") not in {"user_summary", "user_fused"}
+            or source != new.get("provenance")):
+        return None
+    for point in (old, new):
+        value = point.get("value")
+        if (point.get("metric") != "steps" or point.get("unit") != "steps" or point.get("observed_at") != yesterday
+                or not isinstance(value, (int, float)) or isinstance(value, bool)
+                or not isfinite(value) or value < 0 or int(value) != value):
+            return None
+    if old["value"] == new["value"]:
+        return None
+    return {
+        "date": yesterday, "calendar_semantics": "activity_day", "unit": "steps", "provenance": dict(source),
+        "previous_analysis_run_id": previous["analysis_run_id"], "previous_as_of": prior.isoformat(),
+        "as_of": as_of.isoformat(), "previous_value": old["value"], "value": new["value"],
+        "coverage": "reported_totals_only", "sample_count": 2,
+    }
+
+
 def compare_evening_training(
     *, user_id: str, day: date, as_of: datetime,
     workouts: list[dict[str, Any]], previous: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
     """Report only added/changed observations; missing records never imply rest."""
     yesterday = (day - timedelta(days=1)).isoformat()
-    if (not previous or previous.get("user_id") != user_id
-            or previous.get("date") != yesterday
-            or not previous.get("analysis_run_id")
-            or not isinstance(previous.get("workouts"), list)):
-        return None
-    try:
-        prior_as_of = datetime.fromisoformat(str(previous.get("as_of")).replace("Z", "+00:00"))
-        if prior_as_of.tzinfo is None or prior_as_of > as_of:
-            return None
-    except (ValueError, TypeError):
+    prior_as_of = _evening_cutoff(previous, user_id, yesterday, as_of)
+    if not prior_as_of or not isinstance(previous.get("workouts"), list):
         return None
 
     def records(items):

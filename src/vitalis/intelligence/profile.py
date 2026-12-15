@@ -838,10 +838,10 @@ class ProfileLoader:
                     raw.user_id, metric, datetime.combine(day, time(DAYTIME_WINDOWS[0][0]), zone),
                     datetime.combine(day, time(windows[-1][1]), zone), raw.as_of,
                 )
-                summaries = summarize_daytime_samples(rows, raw.timezone_name)
-                if not offset and not summaries:
-                    break  # No current comparator for this metric, skip all history.
+                summaries = summarize_daytime_samples(rows, raw.timezone_name, keep_partial=not offset)
                 raw.daytime_windows.extend(summaries)
+                if not offset and not any(not point.partial for point in summaries):
+                    break  # Display-only fragments need no history.
 
     def _add_sample_window_summaries(self, raw: RawDailyProfile) -> None:
         """Load target-day sample windows without treating them as all-day coverage."""
@@ -855,6 +855,7 @@ class ProfileLoader:
             ("heart_rate", "stress"),
             start_at,
             end_at,
+            as_of=raw.as_of,
         )
         from .activity import stream_priority
 

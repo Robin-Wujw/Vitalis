@@ -1,6 +1,7 @@
 """Build the complete, action-first morning presentation from a DailyProfile."""
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -84,7 +85,7 @@ class MorningBriefingEngine:
             **presentation,
             "summary": [],
             "sections": [self._sleep_reading_section(payload)] + internal_sections(sections) + overnight
-                        + self._late_recovery_sections(payload) + daily_coaching_sections(presentation_payload),
+                        + self._evening_updates(payload) + daily_coaching_sections(presentation_payload),
             "observations": [{"text": item} for item in observations],
             "key_reasons": [{"text": item} for item in reasons],
             "cautions": cautions,
@@ -280,21 +281,50 @@ class MorningBriefingEngine:
         return activity if isinstance(activity, dict) and activity.get("status") == "AVAILABLE" else {}
 
     @staticmethod
-    def _late_recovery_sections(payload: dict) -> list[dict]:
-        context = payload.get("report_context") or {}
+    def _training_updates(context: dict, yesterday: date) -> list[str]:
         updates = context.get("late_training_updates") or {}
-        if not updates.get("late_recovery"):
-            return []
-        yesterday = date.fromisoformat(date_text(payload.get("date"))) - timedelta(days=1)
         if updates.get("date") != yesterday.isoformat():
             return []
+        changes = Counter()
+        for update in updates.get("items") or []:
+            workout = update.get("workout") or {}
+            label = workout.get("sport_mode_label") or workout.get("type_label") or "训练"
+            duration = workout.get("duration_minutes")
+            dose = f" {minutes_text(duration)}" if isinstance(duration, (int, float)) and duration > 0 else ""
+            verb = "补入" if update.get("change") == "added" else "更新"
+            changes[(verb, label, dose)] += 1
         facts = []
-        for item in updates["late_recovery"]:
+        for (verb, label, dose), count in changes.items():
+            if count > 1:
+                dose = f"共 {count} 场" + (f"，每场{dose}" if dose else "")
+            facts.append(f"较昨晚晚报{verb}{label}{dose}，已纳入本次分析。")
+        return facts
+
+    def _evening_updates(self, payload: dict) -> list[dict]:
+        context = payload.get("report_context") or {}
+        updates = context.get("late_training_updates") or {}
+        steps = context.get("late_step_update") or {}
+        if not updates and not steps:
+            return []
+        yesterday = date.fromisoformat(date_text(payload.get("date"))) - timedelta(days=1)
+        sections = []
+        if steps.get("date") == yesterday.isoformat() and steps.get("unit") == "steps":
+            before, after = number(steps.get("previous_value"), 0), number(steps.get("value"), 0)
+            if before and after:
+                sections.append({"key": "display_step_update", "title": "同步更新",
+                                 "facts": [f"昨日步数由晚报的 {before} 步更新为 {after} 步。"],
+                                 "interpretation": [], "limitations": [], "display": True})
+        if updates.get("date") != yesterday.isoformat():
+            return sections
+        facts = self._training_updates(context, yesterday)
+        for item in updates.get("late_recovery") or []:
             start = timestamp_text(item["started_at"], context.get("timezone"), short=True) if item.get("started_at") else ""
             label = item.get("sport_mode_label") or "训练"
             facts.extend(f"{start} {label} · {line}" for line in workout_recovery_lines(item))
-        return [{"key": "display_late_recovery", "title": "昨晚晚报后补齐的训练记录",
-                 "facts": facts, "interpretation": [], "limitations": [], "display": True}] if facts else []
+        if facts:
+            sections.append({"key": "display_late_recovery", "title": "昨晚晚报后补齐的训练记录",
+                             "facts": facts, "interpretation": [], "limitations": [], "display": True})
+        return sections
 
     def _observed_sections(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         try:
@@ -352,17 +382,7 @@ class MorningBriefingEngine:
                 if detail:
                     workouts.append(f"逐组观测动作：{detail}。")
         if workouts:
-            updates = context.get("late_training_updates") or {}
-            if updates.get("date") == yesterday.isoformat():
-                notices = []
-                for update in updates.get("items") or []:
-                    workout = update.get("workout") or {}
-                    label = workout.get("sport_mode_label") or workout.get("type_label") or "训练"
-                    duration = workout.get("duration_minutes")
-                    dose = f" {minutes_text(duration)}" if isinstance(duration, (int, float)) and duration > 0 else ""
-                    verb = "补入" if update.get("change") == "added" else "更新"
-                    notices.append(f"较昨晚晚报{verb}{label}{dose}，已纳入本次分析。")
-                workouts = notices + workouts
+            workouts = self._training_updates(context, yesterday) + workouts
             sections.append({"key": "observed_training", "title": "昨天已记录的训练", "facts": workouts,
                              "interpretation": [], "limitations": []})
         today_activity = features.get("activity") or {}

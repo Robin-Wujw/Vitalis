@@ -132,6 +132,33 @@ def test_no_resolution_from_an_isolated_hrv_spike_or_an_active_self_report():
     assert not run(nights(BASE, BASE, BASE)).features.recovery.overnight_change["summary"]
 
 
+@pytest.mark.parametrize("history,state,when", [
+    ((BASE, HIGH, BASE), "RETURNING", "昨夜"),
+    ((BASE, BASE, HIGH), "BACK_IN_RANGE", "近两晚均"),
+])
+def test_morning_distinguishes_a_lifted_multi_signal_alert_from_a_low_hrv(history, state, when):
+    raw = nights(*history)
+    raw.series["sleep_hrv"][0] = replace(raw.series["sleep_hrv"][0], value=50)
+    report = run(raw)
+    course = report.features.recovery.overnight_change
+    assert course["state"] == state and "回到个人范围" in course["summary"]
+    assert report.features.hrv.deviation.direction == "below"
+    saved = report.model_dump(mode="json")
+    morning = MorningBriefingEngine().build(report)
+    for template in ("html", "markdown"):
+        text = render_report(morning, template).content
+        assert f"{when}未再触发多项指标偏离提醒" in text
+        assert "回到个人范围" not in text and "HRV 低于个人参照" in text
+        assert course["summary"] in render_report(report, template).content
+    assert report.model_dump(mode="json") == saved
+
+
+def test_morning_lifted_alert_keeps_reported_discomfort():
+    report = run(nights(BASE, BASE, HIGH), feedback(behavior_tags=["illness"]))
+    morning = MorningBriefingEngine().build(report)
+    assert "近两晚均未再触发多项指标偏离提醒，今天仍以你反馈的不适为准。" in render_report(morning).content
+
+
 @pytest.mark.parametrize("template", ["html", "markdown"])
 def test_morning_and_evening_show_their_own_part_of_the_daily_review(template):
     result = run(nights(MILD, HIGH, BASE))

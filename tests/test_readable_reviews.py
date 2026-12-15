@@ -189,23 +189,23 @@ def test_no_alert_keeps_every_comparable_slot_and_explains_the_limit():
     assert "快照" not in text
 
 
-def test_evening_can_compare_finished_daytime_slots_without_a_night_warning():
+def test_evening_shows_a_table_only_when_all_daytime_slots_are_comparable():
     raw = review(elevated=False)
     raw["events"] = []
     raw["features"]["recovery"]["overnight_change"] = {}
     daytime = raw["features"]["recovery"]["daytime"]
     daytime["summary"] = None
-    daytime["windows"][-1]["metrics"]["heart_rate"]["status"] = "INSUFFICIENT_DATA"
+    daytime["windows"].append({**deepcopy(daytime["windows"][-1]), "window_label": "18:00–21:00"})
     text = render_report(EveningBriefingEngine().build(raw)).content
     assert "分时心率中位数" in text and "09:00–12:00" in text and "12:00–14:00" in text
-    assert "14:00–18:00" not in text and "平时 72" in text and "22 天" in text
+    assert "14:00–18:00" in text and "18:00–21:00" in text and "平时 72" in text and "22 天" in text
     assert "全天正常" not in text
     for p in (raw, MorningBriefingEngine().build(raw), EveningBriefingEngine().build(raw, {"facts_only": True})):
         assert "分时心率中位数" not in render_report(p).content
 
 
 @pytest.mark.parametrize("elevated", [False, True])
-def test_omit_incomplete_slots_without_implying_full_day_coverage(elevated):
+def test_incomplete_evening_keeps_readings_together_without_a_fragment_of_a_table(elevated):
     raw = review(elevated=elevated)
     windows = raw["features"]["recovery"]["daytime"]["windows"]
     windows[-1]["metrics"] = {
@@ -213,11 +213,65 @@ def test_omit_incomplete_slots_without_implying_full_day_coverage(elevated):
         for k in ("heart_rate", "stress")
     }
     windows.append({**windows[-1], "window_label": "18:00–21:00"})
-    for payload in (raw, EveningBriefingEngine().build_payload(raw)):
-        for text in (render_report(payload).content, to_public_report_view(payload).model_dump_json()):
-            assert "12:00–14:00" in text
-            assert all(s not in text for s in ("14:00–18:00", "18:00–21:00", "记录不足，无法比较", "全天正常"))
-            assert windows[-1]["metrics"]["heart_rate"]["reason"] == "insufficient_current_samples"
+    assert "12:00–14:00" in render_report(raw).content  # daily comparison stays detailed
+    payload = EveningBriefingEngine().build_payload(raw)
+    for text in (render_report(payload).content, visible_text(render_report(payload, "html").content, "html"),
+                 to_public_report_view(payload).model_dump_json(), to_public_report_view(raw, "evening").model_dump_json()):
+        assert all(s not in text for s in ("14:00–18:00", "18:00–21:00", "记录不足，无法比较", "全天正常", "未达到心率偏高"))
+        if elevated:
+            assert "12:00–14:00" in text and "上午 72" not in text
+        else:
+            assert "上午 72" in text and "午间 72" in text and "平时 72" not in text
+    assert windows[-1]["metrics"]["heart_rate"]["reason"] == "insufficient_current_samples"
+
+
+def test_evening_partial_median_has_its_actual_span_but_no_baseline_or_alarm():
+    raw = review(elevated=False)
+    daytime = raw["features"]["recovery"]["daytime"]
+    daytime.update(status="INSUFFICIENT_DATA", timezone="Asia/Singapore", summary=None)
+    windows = daytime["windows"]
+    windows[0]["metrics"]["heart_rate"].update(status="INSUFFICIENT_DATA", reason="insufficient_reference_days",
+                                               reference_days=3, direction=None)
+    windows[1]["metrics"]["heart_rate"] = {"status": "INSUFFICIENT_DATA", "reason": "training_overlap"}
+    windows[2]["metrics"]["heart_rate"] = {
+        "status": "INSUFFICIENT_DATA", "reason": "insufficient_current_samples",
+        "partial_observation": {"unit": "bpm", "value": 89, "observed_minutes": 16,
+                                "first_observed_at": "2026-09-05T06:10:00Z", "observed_at": "2026-09-05T08:52:00Z"}}
+    report = EveningBriefingEngine().build_payload(raw)
+    for fmt in ("html", "markdown"):
+        text = visible_text(render_report(report, fmt).content, fmt)
+        assert "上午 72" in text and "下午 89" in text and "14:10–16:52" in text and "16 分钟" in text
+        assert all(x not in text for x in ("午间", "偏高", "平时 72", "近 28 天", "14:00–18:00"))
+        for restriction in ("facts_only", "retrospective"):
+            assert "下午 89" not in render_report({**report, "delivery_metadata": {restriction: True}}, fmt).content
+
+
+def test_evening_highlights_a_marked_low_window_without_overriding_an_alert():
+    raw = review(elevated=False)
+    windows = raw["features"]["recovery"]["daytime"]["windows"]
+    windows[0]["metrics"]["heart_rate"].update(value=60, direction="below")
+    text = render_report(EveningBriefingEngine().build(raw)).content
+    assert "09:00–12:00 · 心率低于平时" in text and "60 次/分" in text and "平时 72" in text
+    assert "12:00–14:00" not in text and "偏高" not in text
+    windows[1]["elevated"] = ["stress"]
+    windows[1]["metrics"]["stress"].update(value=75, direction="above")
+    text = render_report(EveningBriefingEngine().build(raw)).content
+    assert "12:00–14:00 · 压力偏高" in text and "09:00–12:00" not in text
+
+
+def test_evening_distinguishes_report_cutoff_from_observation_clocks_and_avoids_catch_up():
+    raw = review(elevated=False)
+    raw["report_context"].update(timezone="Asia/Singapore", as_of="2026-09-05T15:06:00+00:00",
+                                 target_day_complete=False)
+    raw["features"]["activity"].update(
+        heart_rate={"sample_count": 5, "last_observed_at": "2026-09-05T07:47:00", "average": 71},
+        stress={"sample_count": 2, "last_observed_at": "2026-09-05T06:23:00Z", "average": 32})
+    for fmt in ("html", "markdown"):
+        text = visible_text(render_report(EveningBriefingEngine().build(raw), fmt).content, fmt)
+        assert "心率采样至 15:47" in text and "压力采样至 14:23" in text and "23:06" in text
+        assert "不加练" in text and "睡前" in text and "补足" not in text
+        assert "已同步步数" in text
+        assert "心率采样至" not in render_report(MorningBriefingEngine().build(raw), fmt).content
 
 
 @pytest.mark.parametrize("flag", ["facts_only", "retrospective"])

@@ -1,6 +1,7 @@
 """Within-person, same-clock observations. They never enter the recovery score."""
 
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from math import isfinite
 from statistics import median
@@ -43,7 +44,12 @@ def _qualified(row) -> bool:
     )
 
 
-def summarize_daytime_samples(rows, timezone_name: str) -> list[SeriesPoint]:
+@dataclass(frozen=True, slots=True)
+class DaytimePoint(SeriesPoint):
+    partial: bool = False
+
+
+def summarize_daytime_samples(rows, timezone_name: str, *, keep_partial: bool = False) -> list[DaytimePoint]:
     """Keep only one median per clock window and stream, never individual seconds."""
     zone = ZoneInfo(timezone_name)
     groups = defaultdict(lambda: defaultdict(list))
@@ -62,16 +68,17 @@ def summarize_daytime_samples(rows, timezone_name: str) -> list[SeriesPoint]:
         if metric == "heart_rate":
             minutes = {k: v for k, v in minutes.items() if len({r.value for r in v}) == 1}
         bins = Counter(m // 30 for m in minutes)
-        if any(bins[i] < 2 for i in range(2 * a, 2 * b)):
+        partial = any(bins[i] < 2 for i in range(2 * a, 2 * b))
+        if partial and not (keep_partial and metric == "heart_rate" and len(minutes) >= 2):
             continue
         valid = [row for group in minutes.values() for row in group]
         unit, field, qualification, *_ = _METRICS[metric]
-        output.append(SeriesPoint(
+        output.append(DaytimePoint(
             metric, median(median(r.value for r in group) for group in minutes.values()), unit, day,
             max(_utc(r.timestamp) for r in valid), "zepp", scope, device, source_field=field,
             qualification=qualification, sample_count=len(valid), observed_minutes=len(minutes),
             first_observed_at=min(_utc(r.timestamp) for r in valid),
-            fetched_at=max(_utc(r.fetched_at) for r in valid),
+            fetched_at=max(_utc(r.fetched_at) for r in valid), partial=partial,
         ))
     return output
 
@@ -119,38 +126,52 @@ def _training_intervals(raw: RawDailyProfile, zone: ZoneInfo) -> list[tuple[date
     return intervals
 
 
+def _observation(point, expected_minutes):
+    return dict(
+        source=point.source, source_scope=point.source_scope, device_id=point.device_id,
+        source_field=point.source_field, qualification=point.qualification, unit=point.unit,
+        first_observed_at=_utc(point.first_observed_at).isoformat(),
+        observed_at=_utc(point.observed_at).isoformat(), fetched_at=_utc(point.fetched_at).isoformat(),
+        sample_count=point.sample_count, observed_minutes=point.observed_minutes,
+        expected_minutes=expected_minutes, value=point.value,
+        minute_coverage_ratio=round(point.observed_minutes / expected_minutes, 4),
+    )
+
+
 def _compare(raw, zone, metric, a, b, excluded):
     output = {"status": "INSUFFICIENT_DATA", "direction": None, "unit": _METRICS[metric][0]}
     if raw.day in excluded:
         return {**output, "reason": "training_overlap"}
     streams = defaultdict(lambda: defaultdict(list))
+    partial = []
     for p in raw.daytime_windows:
         if (p.metric != metric or p.day in excluded or not _qualified(p)
                 or not 0 <= (raw.day - p.day).days <= REFERENCE_DAYS
                 or _utc(p.fetched_at) > _utc(raw.as_of) or not p.first_observed_at
-                or not isinstance(p.observed_at, datetime) or (p.observed_minutes or 0) < 4 * (b - a)):
+                or not isinstance(p.observed_at, datetime) or (p.observed_minutes or 0) < 2):
             continue
         start = datetime.combine(p.day, time(a), zone)
         end = datetime.combine(p.day, time(b), zone)
         if not start <= _utc(p.first_observed_at) <= _utc(p.observed_at) < end or _utc(p.observed_at) > _utc(p.fetched_at):
             continue
-        streams[(p.source_scope, p.device_id)][p.day].append(p)
+        if isinstance(p, DaytimePoint) and p.partial:
+            if metric == "heart_rate" and p.day == raw.day:
+                partial.append(p)
+            continue  # Never use partial observations as comparators or reference days.
+        if p.observed_minutes >= 4 * (b - a):
+            streams[(p.source_scope, p.device_id)][p.day].append(p)
     # A tie is ambiguous. Never build a baseline by stitching streams together.
     candidates = [{d: rows[0] for d, rows in stream.items() if len(rows) == 1}
                   for stream in streams.values() if len(stream.get(raw.day, [])) == 1]
     candidates.sort(key=len, reverse=True)
+    if not candidates and len(partial) == 1 and not any(raw.day in stream for stream in streams.values()):
+        output["partial_observation"] = _observation(partial[0], (b - a) * 60)
     if not candidates or (len(candidates) > 1 and len(candidates[0]) == len(candidates[1])):
         return {**output, "reason": "ambiguous_stream" if candidates else "insufficient_current_samples"}
     current = candidates[0].pop(raw.day)
     history = list(candidates[0].values())
+    output.update(_observation(current, (b - a) * 60))
     output.update(
-        source=current.source, source_scope=current.source_scope, device_id=current.device_id,
-        source_field=current.source_field, qualification=current.qualification,
-        first_observed_at=_utc(current.first_observed_at).isoformat(),
-        observed_at=_utc(current.observed_at).isoformat(), fetched_at=_utc(current.fetched_at).isoformat(),
-        sample_count=current.sample_count, observed_minutes=current.observed_minutes,
-        expected_minutes=(b - a) * 60, value=current.value,
-        minute_coverage_ratio=round(current.observed_minutes / ((b - a) * 60), 4),
         reference_days=len(history), coverage_ratio=round(len(history) / REFERENCE_DAYS, 4),
         reference_sample_count=sum(p.sample_count for p in history),
         reference_observed_minutes=sum(p.observed_minutes for p in history),

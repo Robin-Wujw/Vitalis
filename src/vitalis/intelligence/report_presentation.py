@@ -15,8 +15,10 @@ from .localization import ACTION_LABELS, DRIVER_LABELS
 from .period_activity import comparison_gate
 from .readiness import DISPLAY_NORM, readiness_label
 from .report_formatting import (
+    date_text,
     duration_range_text,
     energy_label,
+    evening_energy_lines,
     metric_label,
     minutes_precise_text,
     minutes_text,
@@ -397,9 +399,13 @@ def _daily_metrics(payload: dict[str, Any], *, kind: str, facts_only: bool = Fal
     if steps_value is not None:
         detail = None if day_complete else "今天还没过完，暂不和平时比较。"
         if kind == "evening":
+            if not day_complete:
+                detail = "已同步步数，后续可能更新。"
             goal = _evening_goal(payload, "step_goal", "steps")
             if goal and goal["actual_value"] == steps_value:
                 detail = f"Zepp 当日目标 {number(goal['latest_value'], 0)} 步"
+                if not day_complete:
+                    detail += " · 已同步步数可能更新"
         output.append(_metric(
             "steps", "步数", steps_value, "steps", digits=0,
             comparison=steps_comparison,
@@ -1051,7 +1057,7 @@ def _morning_findings(payload: dict[str, Any]) -> list[str]:
     return unique(_recovery_conflict_finding(payload) + [str(item) for item in decision.get("driver_labels") or [] if item])[:3]
 
 
-def _pressure_display_section(payload: dict[str, Any]) -> dict[str, Any] | None:
+def _pressure_display_section(payload: dict[str, Any], *, evening: bool) -> dict[str, Any] | None:
     activity = (payload.get("features") or {}).get("activity") or {}
     facts = []
     labels = {"stress": "平均压力评分", "stress_min": "最低压力评分", "stress_max": "最高压力评分", "stress_relaxed_pct": "放松区间", "stress_normal_pct": "正常区间", "stress_medium_pct": "中等压力区间", "stress_high_pct": "高压力区间"}
@@ -1076,6 +1082,18 @@ def _pressure_display_section(payload: dict[str, Any]) -> dict[str, Any] | None:
         average = number(heart.get("average"))
         if average is not None:
             facts.append(f"心率记录均值 {average} 次/分钟")
+    if evening:
+        context = _context(payload)
+        clocks = []
+        for metric, label in (("heart_rate", "心率"), ("stress", "压力")):
+            stream = activity.get(metric) or {}
+            if not stream.get("sample_count") or not stream.get("last_observed_at"):
+                continue
+            stamp = timestamp_text(stream["last_observed_at"], context.get("timezone"))
+            if stamp.startswith(f"{date_text(payload.get('date'))} "):
+                clocks.append(f"{label}采样至 {stamp[11:16]}")
+        if clocks:
+            facts.insert(0, " · ".join(clocks))
     if not facts:
         return None
     return {"key": "display_signals", "title": "日内记录", "facts": facts, "interpretation": [], "limitations": limitations, "display": True}
@@ -1295,7 +1313,7 @@ def daily_display_sections(payload: Any, *, evening: bool = False, facts_only: b
     metadata = _context(raw).get("delivery_metadata") or raw.get("delivery_metadata") or {}
     if not (facts_only or raw.get("facts_only") or metadata.get("facts_only") or metadata.get("retrospective")):
         if evening:
-            sections = daytime_review(features)
+            sections = daytime_review(features, evening=True)
         else:
             sections, shown = review_sections(
                 features, qualified_hrv=_qualified_hrv(hrv),
@@ -1336,12 +1354,15 @@ def daily_display_sections(payload: Any, *, evening: bool = False, facts_only: b
             shown = minutes_text(value) if key == "active_minutes" else number(value, digits)
             if shown is not None:
                 activity_facts.append(f"{label} {shown}" if key == "active_minutes" else f"{label} {shown} {unit}")
-    for item in activity.get("energy") or []:
-        if item.get("role") == "workout":
-            continue
-        shown = value_with_unit(item.get("value"), item.get("unit"))
-        if shown:
-            activity_facts.append(f"{energy_label(item.get('role'))} {shown}")
+    if evening:
+        activity_facts.extend(evening_energy_lines(activity.get("energy") or []))
+    else:
+        for item in activity.get("energy") or []:
+            if item.get("role") == "workout":
+                continue
+            shown = value_with_unit(item.get("value"), item.get("unit"))
+            if shown:
+                activity_facts.append(f"{energy_label(item.get('role'))} {shown}")
     if activity_facts:
         sections.append({
             "key": "display_activity", "title": "日常活动与能量", "facts": unique(activity_facts),
@@ -1351,7 +1372,7 @@ def daily_display_sections(payload: Any, *, evening: bool = False, facts_only: b
         goal = _evening_goal(raw, "active_minutes_goal", "min")
         if goal and goal.get("actual_source_field") == "totalBurningDuration":
             sections.extend(recorded_context_sections({"goals": [goal]}))
-    pressure = _pressure_display_section(raw)
+    pressure = _pressure_display_section(raw, evening=evening)
     if pressure:
         sections.append(pressure)
     if not facts_only:

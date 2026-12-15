@@ -249,7 +249,7 @@ def test_evening_partial_median_keeps_sampling_details_out_of_the_briefing():
     assert "仅统计" not in to_public_report_view(report).model_dump_json()
 
 
-def test_evening_highlights_a_marked_low_window_without_overriding_an_alert():
+def test_evening_highlights_a_marked_low_window_even_with_a_later_stress_alert():
     raw = review(elevated=False)
     windows = raw["features"]["recovery"]["daytime"]["windows"]
     windows[0]["metrics"]["heart_rate"].update(value=60, direction="below")
@@ -259,7 +259,54 @@ def test_evening_highlights_a_marked_low_window_without_overriding_an_alert():
     windows[1]["elevated"] = ["stress"]
     windows[1]["metrics"]["stress"].update(value=75, direction="above")
     text = render_report(EveningBriefingEngine().build(raw)).content
-    assert "12:00–14:00 · 压力偏高" in text and "09:00–12:00" not in text
+    assert "12:00–14:00 压力偏高" in text and "09:00–12:00 心率偏低" in text
+    assert "60 次/分" in text and "75 分" in text
+
+
+@pytest.mark.parametrize("template", ["html", "markdown"])
+def test_evening_retains_each_marked_heart_rate_and_only_latest_high_stress(template):
+    raw = review(elevated=False)
+    windows = raw["features"]["recovery"]["daytime"]["windows"]
+    for w, value in zip(windows, (96, 61, 87), strict=True):
+        w["metrics"]["heart_rate"].update(value=value, direction="below" if value == 61 else "above")
+        if value != 61:
+            w["elevated"].append("heart_rate")
+    for w, score in zip(windows[:2], (68, 73), strict=True):
+        w["metrics"]["stress"].update(value=score, direction="above")
+        w["elevated"].append("stress")
+    before = deepcopy(raw)
+    payload = EveningBriefingEngine().build_payload(raw)
+    text = visible_text(render_report(payload, template).content, template)
+    expected = ["09:00–12:00 心率偏高", "12:00–14:00 心率偏低", "12:00–14:00 压力偏高", "14:00–18:00 心率偏高"]
+    assert text.index(expected[0]) < text.index(expected[1]) < text.index(expected[2]) < text.index(expected[3]) < text.index("关键记录")
+    for view in (text, to_public_report_view(payload).model_dump_json(), to_public_report_view(raw, "evening").model_dump_json()):
+        assert all(v in view for v in (*expected, "96 次/分", "61 次/分", "87 次/分", "73 分", "平时 72", "平时 38"))
+        assert "68 分" not in view and "仅统计" not in view
+    assert text.count("比较近 28 天同一时段") == 1
+    for limit in (6500, 9000, 18000):
+        shortened = visible_text(render_report(payload, template, max_length=limit).content, template)
+        assert sum(item in shortened for item in expected) in (0, len(expected))
+        assert (expected[0] in shortened) == ("比较近 28 天同一时段" in shortened)
+    for flag in ("facts_only", "retrospective"):
+        restricted = {**payload, "delivery_metadata": {flag: True}}
+        assert not any(v in render_report(restricted, template).content for v in expected)
+    assert raw == before
+
+
+def test_later_stress_does_not_hide_an_earlier_high_heart_rate_or_promote_partial_samples():
+    raw = review(elevated=False)
+    morning, noon, afternoon = raw["features"]["recovery"]["daytime"]["windows"]
+    morning["metrics"]["heart_rate"].update(value=95, direction="above")
+    morning["elevated"] = ["heart_rate"]
+    noon["metrics"]["heart_rate"].update(value=110, status="INSUFFICIENT_DATA", direction=None)
+    afternoon["metrics"]["stress"].update(value=71, direction="above")
+    afternoon["elevated"] = ["stress"]
+    text = render_report(EveningBriefingEngine().build(raw)).content
+    assert "09:00–12:00 心率偏高" in text and "14:00–18:00 压力偏高" in text
+    assert "95 次/分" in text and "71 分" in text and "110 次/分" not in text
+    assert "两项读数可能相关" not in text
+    daily = render_report(raw).content
+    assert "14:00–18:00 · 压力偏高" in daily and "95 次/分" not in daily
 
 
 def test_evening_distinguishes_report_cutoff_from_observation_clocks_and_avoids_catch_up():

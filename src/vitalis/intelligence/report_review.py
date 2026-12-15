@@ -156,8 +156,62 @@ def _observed_heart_rates(daytime: dict) -> dict | None:
             "facts": [], "interpretation": [" · ".join(readings)], "limitations": [], "display": True}
 
 
+def _comparison(point: dict, metric: str, days: int) -> str | None:
+    heart = metric == "heart_rate"
+    if (point.get("status") != "AVAILABLE" or point.get("unit") != ("bpm" if heart else "score")
+            or not _valid_days(point.get("reference_days")) or point["reference_days"] > days
+            or not all(_numeric(point.get(k)) for k in ("value", "reference"))):
+        return None
+    value = f"{number(point['value'], 2)} {'次/分' if heart else '分'}"
+    return f"{value}｜平时 {number(point['reference'], 2)}（{point['reference_days']} 天）"
+
+
+def _daytime_alert(windows: list[dict], days: int, *, evening: bool) -> dict | None:
+    """Keep every marked evening heart-rate period independently of the latest stress alert."""
+    marked = []
+    stress_shown = False
+    for window in reversed(windows):
+        slot = window.get("window_label")
+        if not slot:
+            continue
+        elevated = window.get("elevated") or []
+        for metric in ("stress", "heart_rate"):
+            heart = metric == "heart_rate"
+            if not heart and stress_shown:
+                continue
+            point = (window.get("metrics") or {}).get(metric) or {}
+            direction = point.get("direction")
+            if not ((metric in elevated and direction == "above")
+                    or (evening and heart and direction == "below")):
+                continue
+            comparison = _comparison(point, metric, days)
+            if comparison:
+                marked.append((slot, "心率" if heart else "压力", direction, comparison))
+                if not heart:
+                    stress_shown = True
+        if not evening and elevated:
+            break
+    if not marked:
+        return None
+    marked.reverse()
+    slots = {slot for slot, _, _, _ in marked}
+    if len({(slot, direction) for slot, _, direction, _ in marked}) == 1:
+        labels = "和".join(label for _, label, _, _ in marked)
+        title = f"{marked[0][0]} · {labels}{'低于平时' if marked[0][2] == 'below' else '偏高'}"
+        rows = [f"{'心率中位数' if label == '心率' else 'Zepp 压力'}｜{reading}" for _, label, _, reading in marked]
+    else:
+        title = "分时心率与压力变化" if stress_shown else "分时心率变化"
+        rows = [f"{slot} {label}{'偏低' if direction == 'below' else '偏高'}｜{reading}"
+                for slot, label, direction, reading in marked]
+    note = "日常活动也会影响读数。"
+    if len(slots) < len(marked):
+        note = ("同一时段的" if len(slots) > 1 else "") + "两项读数可能相关，也会受活动影响。"
+    return {"key": "display_daytime", "title": title, "facts": rows, "interpretation": [],
+            "limitations": [f"比较近 {days} 天同一时段的中位数。{note}"], "display": True}
+
+
 def _daytime_section(daytime: dict, *, evening: bool) -> dict | None:
-    """Keep the chosen alert or the complete ordered set of comparable heart-rate periods."""
+    """Show marked readings before falling back to ordinary daytime context."""
     if not _valid_days(daytime.get("window_days")):
         return None
     windows = daytime.get("windows") or []
@@ -165,41 +219,23 @@ def _daytime_section(daytime: dict, *, evening: bool) -> dict | None:
         if evening and daytime.get("status") == "INSUFFICIENT_DATA" and windows:
             return _observed_heart_rates(daytime)
         return None
-    alert = next((w for w in reversed(windows) if w.get("elevated")), None)
-    lower = None
-    if evening and not alert:
-        lower = next((w for w in reversed(windows)
-                      if ((w.get("metrics") or {}).get("heart_rate") or {}).get("direction") == "below"), None)
-        alert = lower
-    rows, labels = [], []
-    for window in [alert] if alert else windows:
-        for metric in window.get("elevated") or ["heart_rate"]:
-            if metric not in {"heart_rate", "stress"} or not window.get("window_label"):
-                continue
-            point = (window.get("metrics") or {}).get(metric) or {}
-            heart = metric == "heart_rate"
-            if (point.get("status") != "AVAILABLE" or point.get("unit") != ("bpm" if heart else "score")
-                    or not _valid_days(point.get("reference_days")) or point["reference_days"] > daytime["window_days"]
-                    or not all(_numeric(point.get(k)) for k in ("value", "reference"))
-                    or point.get("direction") not in ({"below"} if lower else {"above"} if alert else {"near", "below"})):
-                continue
-            labels.append("心率" if heart else "压力")
-            label = ("心率中位数" if heart else "Zepp 压力") if alert else window["window_label"]
-            value = f"{number(point['value'], 2)} {'次/分' if heart else '分'}"
-            reference = f"平时 {number(point['reference'], 2)}（{point['reference_days']} 天）"
-            rows.append(f"{label}｜{value}｜{reference}")
-    if evening and not alert and (len(rows) != len(_SLOTS) or [w.get("window_label") for w in windows] != list(_SLOTS)):
+    alert = _daytime_alert(windows, daytime["window_days"], evening=evening)
+    if alert or any(w.get("elevated") for w in windows):
+        return alert
+    rows = []
+    for window in windows:
+        point = (window.get("metrics") or {}).get("heart_rate") or {}
+        if window.get("window_label") and point.get("direction") in {"near", "below"}:
+            reading = _comparison(point, "heart_rate", daytime["window_days"])
+            if reading:
+                rows.append(f"{window['window_label']}｜{reading}")
+    if evening and (len(rows) != len(_SLOTS) or [w.get("window_label") for w in windows] != list(_SLOTS)):
         return _observed_heart_rates(daytime) if windows else None
     if not rows:
         return None
-    if alert:
-        title = f"{alert['window_label']} · {'和'.join(labels)}{'低于平时' if lower else '偏高'}"
-        note = "两项读数可能相关，也会受活动影响。" if len(rows) == 2 else "日常活动也会影响读数。"
-    else:
-        title = "分时心率中位数"
-        note = "可比时段均未达到心率偏高提醒门槛。日常活动也会影响心率。"
+    note = "可比时段均未达到心率偏高提醒门槛。日常活动也会影响心率。"
     limits = [f"比较近 {daytime['window_days']} 天同一时段的中位数。{note}"]
-    return {"key": "display_daytime" if alert else "display_daytime_context", "title": title,
+    return {"key": "display_daytime_context", "title": "分时心率中位数",
             "facts": rows, "interpretation": [], "limitations": limits, "display": True}
 
 

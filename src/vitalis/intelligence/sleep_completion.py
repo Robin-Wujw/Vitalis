@@ -2,7 +2,7 @@
 
 The normal path requires a full hour of same-response device data. A delayed
 upload can instead be corroborated by stable sleep reads, an aligned exit from
-bed and a complete, contemporaneous account-level readiness revision.
+bed and a complete, contemporaneous Zepp readiness revision.
 """
 
 from __future__ import annotations

@@ -9,7 +9,8 @@ from vitalis.application.delivery_policy import prepare_delivery
 from vitalis.intelligence.evening_briefing import EveningBriefingEngine
 from vitalis.intelligence.morning_briefing import MorningBriefingEngine
 from vitalis.intelligence.report_presentation import daily_profile_presentation
-from vitalis.intelligence.report_rendering import render_report
+from vitalis.intelligence.public_reports import to_public_report_view
+from vitalis.intelligence.report_rendering import render_report, visible_text
 from vitalis.intelligence.report_summary import reader_briefing_summary
 
 
@@ -25,6 +26,58 @@ def _daily():
     plan.update(optional_session=None, session_relationship="NONE")
     plan["primary_session"].update(title="恢复跑", total_duration_minutes=[28, 28])
     return raw
+
+
+@pytest.mark.parametrize("state,direction", [("suppressed", "低于"), ("elevated", "高于")])
+@pytest.mark.parametrize("template", ["html", "markdown"])
+def test_morning_distinguishes_one_usual_night_from_a_week_outside_the_personal_range(state, direction, template):
+    raw = _daily()
+    factor = f"HRV 7 天均值{direction}你 60 天的常态范围"
+    raw["features"]["recovery"].update(
+        state="NORMAL", readiness_score=77, readiness_hrv_state=state,
+        readiness_factors=[factor, "静息心率高于你平时"], wake_charge=80,
+    )
+    raw["features"]["hrv"].update(recent_7d_direction="near", recent_7d_median_ms=68)
+    before = deepcopy(raw)
+    report = MorningBriefingEngine().build(raw)
+    combined = f"昨夜 HRV 接近平时，但近 7 天均值{direction}过去 60 天的常态范围"
+    text = visible_text(render_report(report, template).content, template)
+    assert text.index(combined) < text.index("关键记录")
+    assert text.count("7 天均值") == 1 and "恢复状态平稳" not in text
+    assert "准备度" in text and "77 分" in text and "Zepp 晨起 Charge 80" in text
+    assert "71 毫秒" in text and "静息心率高于你平时" in text
+    for view in (to_public_report_view(raw, "morning"), to_public_report_view(report)):
+        assert combined in view.model_dump_json() and factor not in view.model_dump_json()
+    assert raw == before
+    assert "7 天均值" not in render_report(EveningBriefingEngine().build(raw), template).content
+    for flag in ("facts_only", "retrospective"):
+        restricted = {**report.model_dump(mode="json"), "delivery_metadata": {flag: True}}
+        assert "7 天均值" not in render_report(restricted, template).content
+
+
+def test_morning_does_not_infer_a_weekly_range_from_a_week_over_week_median_or_unqualified_hrv():
+    raw = _daily()
+    raw["features"]["hrv"].update(recent_7d_direction="below", recent_7d_median_ms=48)
+    assert "7 天均值" not in "".join(reader_briefing_summary(raw))
+    raw["features"]["recovery"].update(readiness_hrv_state="suppressed")
+    raw["features"]["hrv"]["corroboration_status"] = "conflicting"
+    text = "".join(reader_briefing_summary(raw))
+    assert "无法判断 HRV" in text and "昨夜 HRV 接近平时" not in text
+    raw["features"]["hrv"].update(corroboration_status="consistent", fusion_direction="below")
+    text = "".join(reader_briefing_summary(raw))
+    assert "HRV 低于个人参照" in text and "昨夜 HRV 接近平时" not in text
+
+
+def test_morning_keeps_an_explicit_weekly_deviation_even_before_the_readiness_streak():
+    raw = _daily()
+    raw["features"]["recovery"].update(
+        state="NORMAL", readiness_hrv_state="normal",
+        readiness_factors=["HRV 7 天均值低于你 60 天的常态范围"],
+    )
+    report = MorningBriefingEngine().build(raw)
+    assert "昨夜 HRV 接近平时，但近 7 天均值低于过去 60 天的常态范围" in report.alerts[0]
+    assert "恢复状态平稳" not in report.alerts[0]
+    assert render_report(report).content.count("7 天均值") == 1
 
 
 @pytest.mark.parametrize("template", ["markdown", "html"])

@@ -444,11 +444,11 @@ class PeriodActivityMetric(BaseModel):
 
 
 class WakeCorroboration(BaseModel):
-    """Evidence for confirming an unchanged main sleep with an account revision."""
+    """One Zepp revision supports the wake time, independently of report metric selection."""
 
     source: Literal["zepp"] = "zepp"
     sleep_scope: Literal["user_fused"] = "user_fused"
-    revision_scope: Literal["user_summary"] = "user_summary"
+    revision_scope: Literal["user_summary", "device"] = "user_summary"
     wake_at: datetime
     out_of_bed_at: datetime
     duration_minutes: float

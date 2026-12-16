@@ -673,6 +673,99 @@ def test_cross_confirmation_cannot_start_before_an_hour(wake):
     assert morning_syncs(wake) == []
 
 
+def _device_revision(wake, device="band-A", *, offset=-1, omit=None):
+    from vitalis.adapters.persistence.models import DailyMetric
+
+    with wake.factory.begin() as db:
+        for metric, value, unit in [("sleep_hrv", 51, "ms"), ("sleep_rhr", 54, "bpm"), ("skin_temp_delta", 0, "C")]:
+            if metric != omit:
+                db.add(DailyMetric(
+                    user_id="owner", source="zepp", source_scope="device", device_id=device, date=DAY,
+                    metric=metric, value=value, unit=unit, qualification="vendor_reference",
+                    observed_at=local(0).replace(tzinfo=None), fetched_at=local(8, 20).replace(tzinfo=None),
+                    revision_at=(local(8) + timedelta(minutes=offset)).replace(tzinfo=None),
+                ))
+
+
+@pytest.mark.parametrize("offset", [-10, -1, 10])
+def test_aligned_device_can_confirm_stable_sleep_despite_stale_account(wake, caplog, monkeypatch, offset):
+    from vitalis.adapters.persistence import HealthRepository
+
+    stable_summary(wake, offset=-45)
+    _device_revision(wake, offset=offset)
+    caplog.set_level("INFO", logger="vitalis.scheduler")
+    wake.now = local(9, 1)
+    with wake.factory() as db:
+        repo = HealthRepository(db)
+        assert not jobs._morning_confirmation(repo, "owner", DAY, local(8, 59)).reason
+        assert jobs._morning_confirmation(repo, "owner", DAY, wake.now).reason == "stable_sleep_device"
+    assert jobs.morning_wake_job(now=wake.now) == 1
+    assert len(morning_syncs(wake)) == 1 and "reason=stable_sleep_device" in caplog.text
+    assert "band-A" not in caplog.text and "owner" not in caplog.text
+    monkeypatch.setattr(jobs, "_utc_now", lambda: local(9, 3))
+    payload = {"features": {"sleep": {"wake_time": "08:00:00", "duration_minutes": 425}}}
+    with wake.factory.begin() as db:
+        db.query(SyncAttempt).filter_by(trigger="morning").one().status = "succeeded"
+    with wake.factory() as db:
+        assert jobs._morning_snapshot_blocker(HealthRepository(db), "owner", DAY, payload) is None
+    _account_sleep(wake, local(8, 30))
+    with wake.factory() as db:
+        assert jobs._morning_snapshot_blocker(HealthRepository(db), "owner", DAY, payload) == "sleep_incomplete"
+
+
+@pytest.mark.parametrize("fault", [
+    "split_devices", "mixed_revision", "missing_id", "wrong_unit", "future_fetch", "late", "early",
+    "changed_sleep", "short_sleep", "account_newer", "bad_time", "wrong_user", "invalid_value",
+])
+def test_device_corroboration_cannot_mix_or_waive_evidence(wake, fault):
+    from vitalis.adapters.persistence import HealthRepository
+    from vitalis.adapters.persistence.models import DailyMetric
+
+    stable_summary(wake, offset=25 if fault == "account_newer" else -45,
+                   duration=275 if fault == "short_sleep" else 425, changed=fault == "changed_sleep")
+    if fault == "split_devices":
+        _device_revision(wake, omit="sleep_hrv")
+        _device_revision(wake, "band-B", omit="sleep_rhr")
+    else:
+        _device_revision(wake, "" if fault == "missing_id" else "band-A",
+                         offset={"early": -11, "late": 11}.get(fault, -1))
+    with wake.factory.begin() as db:
+        point = db.query(DailyMetric).filter_by(metric="sleep_hrv", source_scope="device").one()
+        if fault == "mixed_revision":
+            point.revision_at = local(8, 2).replace(tzinfo=None)
+        if fault == "wrong_unit":
+            point.unit = "bpm"
+        if fault == "future_fetch":
+            point.fetched_at = local(9, 5).replace(tzinfo=None)
+        if fault == "bad_time":
+            point.fetched_at = local(7, 45).replace(tzinfo=None)
+        if fault == "wrong_user":
+            point.user_id = "other"
+        if fault == "invalid_value":
+            point.value = 0
+    with wake.factory() as db:
+        assert jobs._morning_confirmation(HealthRepository(db), "owner", DAY, local(9, 1)).reason is None
+
+
+def test_matching_account_remains_preferred_over_device(wake):
+    from vitalis.adapters.persistence import HealthRepository
+
+    stable_summary(wake)
+    _device_revision(wake)
+    with wake.factory() as db:
+        assert jobs._morning_confirmation(HealthRepository(db), "owner", DAY, local(9, 1)).reason == "stable_sleep"
+
+
+@pytest.mark.parametrize("offset,expected", [(-35, "stable_sleep_device"), (20, None)])
+def test_partial_account_revision_still_blocks_device_when_later_than_wake(wake, offset, expected):
+    from vitalis.adapters.persistence import HealthRepository
+
+    stable_summary(wake, offset=offset, omit="sleep_hrv")
+    _device_revision(wake)
+    with wake.factory() as db:
+        assert jobs._morning_confirmation(HealthRepository(db), "owner", DAY, local(9, 1)).reason == expected
+
+
 @pytest.mark.parametrize("slow", [False, True])
 def test_stable_wake_waiting_for_account_checks_only_missing_stream_and_does_not_send(wake, monkeypatch, caplog, slow):
     if slow:
@@ -766,7 +859,8 @@ def test_readiness_retry_only_accelerates_for_recoverable_evidence(wake, issue, 
 
 
 @pytest.mark.parametrize("delay,active", [(30, False), (100, True), (100, False)])
-def test_probe_analysis_yields_one_scheduler_tick_and_active_morning_only(wake, monkeypatch, delay, active):
+@pytest.mark.parametrize("origin", ["readiness_probe", "morning_probe"])
+def test_probe_analysis_yields_one_scheduler_tick_and_active_morning_only(wake, monkeypatch, delay, active, origin):
     from vitalis.adapters.persistence import HealthRepository, analysis_jobs, repositories
     monkeypatch.setattr(repositories, "ANALYSIS_REFRESH_DAYS", 100_000)
     now = local(9, 5).replace(tzinfo=None)
@@ -775,7 +869,7 @@ def test_probe_analysis_yields_one_scheduler_tick_and_active_morning_only(wake, 
     with wake.factory.begin() as db:
         job = HealthRepository(db).enqueue_analysis_job(
             "owner", DAY, event_type="source_sync", source="zepp",
-            execution_context={"origin": "readiness_probe", "notification_policy": "suppress"},
+            execution_context={"origin": origin, "notification_policy": "suppress"},
         )
         job.created_at = now - timedelta(seconds=delay)
         if active:

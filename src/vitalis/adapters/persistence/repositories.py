@@ -98,6 +98,32 @@ class WakeEvidence:
     recheck_at: datetime | None = None
 
 
+_WAKE_UNITS = {"sleep_hrv": "ms", "sleep_rhr": "bpm", "skin_temp_delta": "C"}
+
+
+def _wake_revision(rows: list[orm.DailyMetric], wake: datetime) -> tuple[str, datetime | None, datetime | None]:
+    """Validate one account or one device without combining their measurements."""
+    from math import isfinite
+    from vitalis.intelligence.sleep_completion import readiness_alignment
+
+    if not rows:
+        return "missing", None, None
+    revisions = {row.revision_at for row in rows}
+    if len(revisions) != 1 or None in revisions or any(
+        row.revision_at > row.fetched_at or row.observed_at > row.fetched_at for row in rows
+    ):
+        return "unverified_revision", None, None
+    revision = rows[0].revision_at.replace(tzinfo=timezone.utc)
+    fetched = max(row.fetched_at for row in rows).replace(tzinfo=timezone.utc)
+    alignment = readiness_alignment(wake, revision)
+    # A later partial revision can also indicate that sleep continued.
+    if alignment == "aligned" and ({row.metric: row.unit for row in rows} != _WAKE_UNITS or any(
+        not isfinite(row.value) or (row.metric != "skin_temp_delta" and row.value <= 0) for row in rows
+    )):
+        return "incomplete", None, None
+    return alignment, revision, fetched
+
+
 @dataclass(frozen=True)
 class WorkoutAnalysisSample:
     source: str
@@ -995,7 +1021,7 @@ class HealthRepository:
         self, user_id: str, day: date, *, timezone_name: str, until: datetime,
         checked_at: datetime | None, data_until: datetime | None,
     ) -> WakeCorroboration | None:
-        """Collect evidence from consecutive matching reads and one Zepp account revision."""
+        """Collect evidence from consecutive matching reads and one Zepp revision."""
         return self.wake_corroboration_status(
             user_id, day, timezone_name=timezone_name, until=until,
             checked_at=checked_at, data_until=data_until,
@@ -1008,7 +1034,7 @@ class HealthRepository:
         """Keep stable sleep separate from a missing or stale account revision."""
         from vitalis.intelligence.sleep_completion import (
             SETTLED_WAKE_MINUTES, STABLE_SLEEP_INTERVAL, USUAL_SLEEP_NIGHTS,
-            readiness_alignment, supports_stable_sleep, usual_sleep_minutes,
+            supports_stable_sleep, usual_sleep_minutes,
         )
         from vitalis.time import local_clock_at
 
@@ -1080,25 +1106,27 @@ class HealthRepository:
             return WakeEvidence("invalid_read_time", band=band)
         stable = stable_since is not None and checked_at >= stable_since + STABLE_SLEEP_INTERVAL
         state = "stable" if stable else "await_repeat"
-        units = {"sleep_hrv": "ms", "sleep_rhr": "bpm", "skin_temp_delta": "C"}
-        rows = self.db.scalars(select(orm.DailyMetric).where(
+        groups = defaultdict(list)
+        for row in self.db.scalars(select(orm.DailyMetric).where(
             orm.DailyMetric.user_id == user_id, orm.DailyMetric.date == day,
-            orm.DailyMetric.source == "zepp", orm.DailyMetric.source_scope == "user_summary",
-            orm.DailyMetric.device_id == "", orm.DailyMetric.metric.in_(units),
+            orm.DailyMetric.source == "zepp", orm.DailyMetric.metric.in_(_WAKE_UNITS),
+            orm.DailyMetric.source_scope.in_(("user_summary", "device")),
             orm.DailyMetric.qualification == "vendor_reference",
             orm.DailyMetric.fetched_at <= _naive_utc(until),
             orm.DailyMetric.observed_at >= _naive_utc(start), orm.DailyMetric.observed_at < _naive_utc(end),
-        )).all()
-        if {row.metric: row.unit for row in rows} != units:
-            return WakeEvidence(state, "incomplete" if rows else "missing", band)
-        revisions = {row.revision_at for row in rows}
-        if len(revisions) != 1 or None in revisions:
-            return WakeEvidence(state, "unverified_revision", band)
-        revision = rows[0].revision_at.replace(tzinfo=timezone.utc)
-        fetched = max(row.fetched_at for row in rows).replace(tzinfo=timezone.utc)
-        if revision > fetched:
-            return WakeEvidence(state, "unverified_revision", band)
-        alignment = readiness_alignment(wake, revision)
+        )):
+            groups[row.source_scope, row.device_id].append(row)
+        scope = "user_summary"
+        alignment, revision, fetched = _wake_revision(groups.get((scope, ""), []), wake)
+        # A watch can confirm timing while the app summary lags. Do not override
+        # a later account revision, or use the watch values for the report.
+        if alignment in {"old_revision", "missing", "incomplete"}:
+            candidates = [_wake_revision(rows, wake) for (kind, device), rows in groups.items()
+                          if kind == "device" and device.strip()]
+            aligned = [item for item in candidates if item[0] == "aligned"]
+            if aligned:
+                scope = "device"
+                alignment, revision, fetched = max(aligned, key=lambda item: (item[1], item[2]))
         if alignment != "aligned":
             return WakeEvidence(state, alignment, band)
         if not stable:
@@ -1106,7 +1134,7 @@ class HealthRepository:
             return WakeEvidence(state, alignment, band, recheck_at=retry)
         proof = WakeCorroboration(
             wake_at=wake, checked_at=checked_at, stable_since=stable_since, out_of_bed_at=leave,
-            revision_at=revision, fetched_at=fetched, duration_minutes=duration,
+            revision_scope=scope, revision_at=revision, fetched_at=fetched, duration_minutes=duration,
             reference_window_days=USUAL_SLEEP_NIGHTS, reference_nights=len(durations),
             reference_coverage=len(durations) / USUAL_SLEEP_NIGHTS, median_duration_minutes=usual,
         )

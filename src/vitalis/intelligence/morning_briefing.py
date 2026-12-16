@@ -500,15 +500,7 @@ class MorningBriefingEngine:
             output.append(f"夜间皮肤温度相对设备基线 {float(vitals['skin_temperature_delta_c']):+.2f} °C")
         oxygen = vitals.get("oxygen") or {}
         if isinstance(oxygen.get("median_percent"), (int, float)) and not isinstance(oxygen.get("median_percent"), bool):
-            coverage = []
-            if oxygen.get("sample_count"):
-                coverage.append(f"{number(oxygen['sample_count'], 0)} 条读数")
-            if oxygen.get("measured_minutes") is not None:
-                coverage.append(f"{number(oxygen['measured_minutes'], 0)} 分钟有记录")
-            if oxygen.get("coverage_ratio") is not None:
-                coverage.append(f"约 {number(oxygen['coverage_ratio'] * 100, 0)}% 睡眠时段")
-            suffix = f"（{'；'.join(coverage)}）" if coverage else ""
-            output.append(f"夜间血氧中位数 {number(oxygen['median_percent'])}%{suffix}")
+            output.append(f"夜间血氧中位数 {number(oxygen['median_percent'])}%")
             if oxygen.get("status") == "AVAILABLE" and oxygen.get("lower_10th_percent") is not None:
                 output.append(f"夜间血氧较低的十分位 {number(oxygen['lower_10th_percent'])}%")
         if oxygen.get("status") == "AVAILABLE" and oxygen.get("odi_events_per_hour") is not None:

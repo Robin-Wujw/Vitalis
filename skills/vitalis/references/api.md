@@ -26006,7 +26006,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
 
 ```json
 {
-  "description": "Evidence for confirming an unchanged main sleep with an account revision.",
+  "description": "One Zepp revision supports the wake time, independently of report metric selection.",
   "properties": {
     "checked_at": {
       "format": "date-time",
@@ -26051,8 +26051,11 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "type": "string"
     },
     "revision_scope": {
-      "const": "user_summary",
       "default": "user_summary",
+      "enum": [
+        "user_summary",
+        "device"
+      ],
       "title": "Revision Scope",
       "type": "string"
     },

@@ -12,6 +12,7 @@ from vitalis.intelligence.analyzers import OvernightVitalsAnalyzer, SleepAnalyze
 from vitalis.intelligence.evening_briefing import EveningBriefingEngine
 from vitalis.intelligence.morning_briefing import MorningBriefingEngine
 from vitalis.intelligence.profile import ProfileLoader, RawDailyProfile
+from vitalis.intelligence.public_reports import to_public_report_view
 from vitalis.intelligence.report_rendering import render_report, visible_text
 
 DAY = date(2026, 9, 5)
@@ -110,8 +111,11 @@ def test_sleep_time_measurements_have_explicit_origins_and_do_not_spill_into_eve
     morning = MorningBriefingEngine().build(raw)
     text = visible_text(render_report(morning, fmt).content, fmt)
     assert "主睡时段采样中位数" in text and "Zepp" in text
-    assert text.count("血氧") == 1 and "96%" in text and "50 分钟有记录" in text
-    assert text.count("呼吸频率") == 1 and "15 次/分" in text and "480 分钟有记录" in text
+    assert text.count("血氧") == 1 and "96%" in text
+    assert text.count("呼吸频率") == 1 and "15 次/分" in text
+    assert "分钟有记录" not in text + to_public_report_view(morning).model_dump_json()
+    daily = visible_text(render_report(raw, fmt).content, fmt)
+    assert "50 分钟有记录" in daily and "480 分钟有记录" in daily
     assert not any(word in text for word in ("unit-a", "unit-b", "不分设备", "设备归属", "设备未标明"))
     evening = visible_text(render_report(EveningBriefingEngine().build(raw), fmt).content, fmt)
     assert "血氧" not in evening and "呼吸频率" not in evening
@@ -119,6 +123,15 @@ def test_sleep_time_measurements_have_explicit_origins_and_do_not_spill_into_eve
         restricted = morning.model_dump(mode="json")
         restricted["delivery_metadata"] = {flag: True}
         assert "主睡时段采样中位数" not in render_report(restricted, fmt).content
+
+
+def test_morning_oxygen_observations_leave_sample_counts_in_the_daily_analysis():
+    raw = _daily()
+    oxygen = raw["features"]["overnight_vitals"]["oxygen"]
+    oxygen.update(status="AVAILABLE", median_percent=97, measured_minutes=40, sample_count=48, coverage_ratio=.1)
+    report = MorningBriefingEngine().build(raw).model_dump_json()
+    assert "夜间血氧中位数 97%" in report and "40 分钟有记录" not in report
+    assert oxygen["measured_minutes"] == 40 and oxygen["sample_count"] == 48
 
 
 def test_zepp_minute_series_takes_precedence_over_device_copies():

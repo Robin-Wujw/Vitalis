@@ -34,7 +34,7 @@
 
 时间戳通常以 UTC 保存，报告按配置时区（默认 `Asia/Shanghai`）解释本地日。日内区间使用明确截止时刻；跨日睡眠按解析后的本地报告日期归属。`period_start`/`period_end` 是包含端点的本地日期范围，`generated_at` 是生成时刻，`as_of` 表示数据看到的时刻。
 
-昨夜主睡眠是否已确认结束记在 `features.sleep.finished`。Zepp 的醒来时间可能来自中途上传的半截记录。两条确认路径都要求截至 `as_of`，成功读取该 `sleep_day` 的请求开始于醒来至少 60 分钟后（`checked_after_wake_minutes`）。空、部分、失败及只有活动的响应不能确认睡眠。常规路径要求同一次 band 响应的心率覆盖醒后至少 60 分钟。其它接口的心率不能替代。交叉确认路径需稳定的账户融合主睡、离床记录和同一修订的三项账户汇总。具体门槛见[运维](operations.md)。
+昨夜主睡眠是否已确认结束记在 `features.sleep.finished`。Zepp 的醒来时间可能来自中途上传的半截记录。两条确认路径都要求截至 `as_of`，成功读取该 `sleep_day` 的请求开始于醒来至少 60 分钟后（`checked_after_wake_minutes`）。空、部分、失败及只有活动的响应不能确认睡眠。常规路径要求同一次 band 响应的心率覆盖醒后至少 60 分钟。其它接口的心率不能替代。交叉确认路径需稳定的账户融合主睡、离床记录和同一修订的三项夜间指标。`wake_corroboration.revision_scope` 区分账户汇总 `user_summary` 和同账号单台设备 `device`。设备读数只佐证时间，不能替代报告的账户指标。具体门槛见[运维](operations.md)。
 
 `recorded_after_wake_minutes` 始终是实际设备数据覆盖的分钟数。每次合资格读取在同步分片内保留睡眠日期、同次心率水位、账户主睡醒来时间、睡眠时长及离床时间。采用交叉确认时，`features.sleep.wake_corroboration` 记录匹配的主睡、稳定起点、复读时间、三项读数的修订与获取时间，以及同来源参照窗口、夜数、覆盖率和时长中位数。睡眠时长或离床时间单独都不能证明已清醒。
 

@@ -282,6 +282,10 @@ def test_only_a_waiting_morning_reanalyzes_a_new_valid_probe(
     attempt = {
         "id": "new-probe", "user_id": "sleep-reader", "trigger": "morning_probe",
         "window_start": START, "window_end": END, "timezone": "UTC",
+        "options": {
+            "execution_context": {"origin": "morning_probe", "notification_policy": "suppress"},
+            "completion_execution_context": {},
+        },
     }
     coordinator = ZeppSyncCoordinator(wall_clock=lambda: END)
     coordinator._enqueue_scheduled_analysis_job(repository.db, attempt, "succeeded")
@@ -293,5 +297,6 @@ def test_only_a_waiting_morning_reanalyzes_a_new_valid_probe(
     if jobs:
         assert jobs[0].target_date == START.date()
         assert jobs[0].delivery_period is None
+        assert jobs[0].execution_context == {}
         assert jobs[0].status == "queued"
         assert jobs[0].affected_streams == ["sleep"]

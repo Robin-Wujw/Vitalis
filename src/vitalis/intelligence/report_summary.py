@@ -24,7 +24,37 @@ def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _recovery_evidence(raw: dict[str, Any]) -> tuple[list[str], list[str]]:
+def _hrv_direction(hrv: dict[str, Any]) -> str | None:
+    direction = hrv.get("fusion_direction")
+    return direction if direction in _DIRECTION else _mapping(hrv.get("deviation")).get("direction")
+
+
+def _hrv_conflict(hrv: dict[str, Any]) -> bool:
+    return hrv.get("corroboration_status") in {"conflicting", "insufficient"} or bool(hrv.get("corroboration_affects_decision"))
+
+
+def morning_hrv_contrast(raw: dict[str, Any]) -> str | None:
+    """Pair a qualified sleep reading with the saved readiness trend, never the week-over-week median."""
+    features = _mapping(raw.get("features"))
+    recovery = _mapping(features.get("recovery"))
+    hrv = _mapping(features.get("hrv"))
+    state = recovery.get("readiness_hrv_state")
+    direction = {"suppressed": "低于", "elevated": "高于"}.get(state)
+    if state == "normal":
+        # The state requires a streak. A saved factor can already describe
+        # the first out-of-range weekly mean, without implying persistence.
+        factors = recovery.get("readiness_factors") or []
+        direction = next((word for word in ("低于", "高于")
+                          if f"HRV 7 天均值{word}你 60 天的常态范围" in factors), None)
+    if (not direction or hrv.get("preferred_metric") != "sleep_hrv" or _hrv_direction(hrv) != "near"
+            or hrv.get("status") != "AVAILABLE" or hrv.get("value_ms") is None or _hrv_conflict(hrv)
+            or "hrv" in (_mapping(raw.get("data_quality")).get("missing_required_signals") or [])
+            or "hrv" in body_notice_metrics(raw)):
+        return None
+    return f"昨夜 HRV 接近平时，但近 7 天均值{direction}过去 60 天的常态范围"
+
+
+def _recovery_evidence(raw: dict[str, Any], *, hrv_contrast: str | None) -> tuple[list[str], list[str]]:
     """Use qualified saved directions; never give an absolute deviation a sign."""
     features = _mapping(raw.get("features"))
     hrv = _mapping(features.get("hrv"))
@@ -36,25 +66,20 @@ def _recovery_evidence(raw: dict[str, Any]) -> tuple[list[str], list[str]]:
     short_streak = "SLEEP_SHORT_STREAK" in (_mapping(raw.get("decision")).get("drivers") or [])
     covered = body_notice_metrics(raw)
     evidence, gaps = [], []
-    hrv_conflict = (
-        hrv.get("corroboration_status") in {"conflicting", "insufficient"}
-        or hrv.get("corroboration_affects_decision")
-    )
-    hrv_direction = hrv.get("fusion_direction")
-    if hrv_direction not in _DIRECTION:
-        hrv_direction = _mapping(hrv.get("deviation")).get("direction")
     sleep_direction = _mapping(sleep.get("duration_deviation")).get("direction")
     if sleep_direction not in _DIRECTION and "SLEEP_SHORT_DURATION" not in negatives:
         sleep_direction = {"ABOVE_BASELINE": "above", "NEAR_BASELINE": "near", "BELOW_BASELINE": "below"}.get(states.get("sleep"))
     rows = (
-        ("HRV", hrv, "value_ms", hrv_direction, "HRV_BELOW_BASELINE", "below", "hrv", _DIRECTION),
+        ("HRV", hrv, "value_ms", _hrv_direction(hrv), "HRV_BELOW_BASELINE", "below", "hrv", _DIRECTION),
         ("静息心率", hrv, "rhr_bpm", _mapping(hrv.get("rhr_deviation")).get("direction"),
          "RHR_ABOVE_BASELINE", "above", "resting_hr", _DIRECTION),
         ("睡眠时长", sleep, "duration_minutes", sleep_direction, "SLEEP_BELOW_BASELINE", "below", "sleep_duration", _SLEEP_DIRECTION),
     )
     for label, feature, value_key, direction, negative_code, negative_direction, metric, words in rows:
         short = "睡眠" if metric == "sleep_duration" else label
-        if label == "HRV" and hrv_conflict:
+        if metric == "hrv" and hrv_contrast:
+            continue
+        if label == "HRV" and _hrv_conflict(hrv):
             gaps.append("HRV 来源方向冲突或互证不足，无法判断 HRV 恢复方向")
             continue
         # HrvFeatures.status qualifies HRV, not its independently saved RHR.
@@ -220,7 +245,8 @@ def reader_briefing_summary(
     features = _mapping(raw.get("features"))
     recovery = _mapping(features.get("recovery"))
     training = _mapping(features.get("training"))
-    evidence, gaps = _recovery_evidence(raw) if kind == "morning" else ([], [])
+    contrast = morning_hrv_contrast(raw) if kind == "morning" else None
+    evidence, gaps = _recovery_evidence(raw, hrv_contrast=contrast) if kind == "morning" else ([], [])
     priority = _priority_notice(raw, kind)
     lines = [priority] if priority else []
     state = recovery.get("state") or _mapping(raw.get("states")).get("recovery")
@@ -229,6 +255,10 @@ def reader_briefing_summary(
     # differences. A high HRV or low RHR is never relabelled as adverse evidence.
     status = {"GOOD": "恢复较好", "NORMAL": "恢复状态平稳", "SUPPRESSED": "恢复判断偏弱"}.get(state)
     observations = ["、".join(evidence)] if evidence else []
+    if contrast:
+        observations.insert(0, contrast)
+        if state != "SUPPRESSED":
+            status = None
     if kind == "evening":
         observations = _evening_observations(training, context)
     elif score is None and recovery.get("readiness_confidence") == "NONE":

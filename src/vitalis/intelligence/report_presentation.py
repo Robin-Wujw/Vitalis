@@ -36,6 +36,7 @@ from .report_summary import (
     current_body_notice,
     current_body_signals,
     exercise_replaced,
+    morning_hrv_contrast,
     restricted_training,
 )
 from .strength import MUSCLE_LABELS
@@ -288,7 +289,10 @@ def _readiness_detail(payload: dict, recovery: dict, score: int, charge: str | N
     missing = [labels[key] for key in recovery.get("readiness_missing_components") or [] if key in labels]
     if missing:
         parts.append("未计入" + (" " if missing[0] == "HRV" else "") + "、".join(missing))
-    parts.extend([str(item) for item in recovery.get("readiness_factors") or [] if item][:3])
+    factors = [str(item) for item in recovery.get("readiness_factors") or [] if item]
+    if morning_hrv_contrast(payload):
+        factors = [item for item in factors if not item.startswith("HRV 7 天均值")]
+    parts.extend(factors[:3])
     if charge:
         parts.append(charge)
     return "；".join(parts)

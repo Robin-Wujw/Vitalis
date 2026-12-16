@@ -516,7 +516,7 @@ class ZeppSyncCoordinator:
                     or options.get("decode_dense_files") is True):
                 raise ZeppAuthError("晨间预取只允许读取当日 readiness", kind="invalid_request")
             options["execution_context"] = {"origin": trigger, "notification_policy": "suppress"}
-        if trigger == "morning":
+        if trigger in {"morning", "morning_probe"}:
             # Source writes and the workout coverage ledger may be analysed
             # before the whole sync succeeds. They must never rearm a delivery.
             context = dict(options.get("execution_context") or {})
@@ -1519,6 +1519,7 @@ class ZeppSyncCoordinator:
         )
         repository = HealthRepository(db)
         if trigger == "morning_probe":
+            execution_context = options.get("completion_execution_context", execution_context)
             delivery = repository.notification_delivery_for_key(attempt["user_id"], target_date, "morning")
             if delivery is None or (delivery.status, delivery.last_error) != ("deferred", "sleep_incomplete"):
                 return

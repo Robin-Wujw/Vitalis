@@ -98,7 +98,11 @@ def test_connector_probe_reads_only_watch_score_and_leaves_morning_to_the_schedu
         assert db.scalar(select(orm.NotificationDelivery)) is None
 
 
-def test_identical_band_reads_and_account_revision_confirm_sleep_only_after_one_hour(sessions, monkeypatch):
+@pytest.mark.parametrize("account_state", ["aligned", "old", "missing"])
+def test_identical_band_reads_and_whole_revision_confirm_sleep_only_after_one_hour(sessions, monkeypatch, account_state):
+    from vitalis.application.delivery_policy import missing_morning_signals
+
+    proof_scope = "user_summary" if account_state == "aligned" else "device"
     monkeypatch.setattr(settings, "timezone", ZONE)
     wake = WINDOW.start + timedelta(hours=8)
     with sessions.begin() as db:
@@ -125,14 +129,18 @@ def test_identical_band_reads_and_account_revision_confirm_sleep_only_after_one_
             }]}}
 
         def fetch_events(self, *args):
-            return {"items": [{
+            account = {
                 "eventType": "readiness", "subType": "watch_score",
-                "timestamp": int((wake + timedelta(minutes=2)).timestamp() * 1000),
+                "timestamp": int((wake + timedelta(minutes=2 if proof_scope == "user_summary" else -45)).timestamp() * 1000),
                 "value": {
                     "deviceId": "app", "deviceSource": 2, "timestamp": int(WINDOW.start.timestamp() * 1000),
                     "sleepHRV": 48, "sleepRHR": 55, "skinTempCalibrated": 0,
                 },
-            }]}
+            }
+            watch = {**account, "timestamp": int((wake + timedelta(minutes=1)).timestamp() * 1000),
+                     "value": {**account["value"], "deviceId": "syntheticBand1", "deviceSource": 1,
+                               "sleepHRV": 66, "sleepRHR": 46, "skinTempCalibrated": 30}}
+            return {"items": [watch] if account_state == "missing" else [watch, account]}
 
     coordinator = ZeppSyncCoordinator(connector=StableWatch(), session_factory=sessions, wall_clock=lambda: now)
     for minute in (15, 17, 59, 60, 75):
@@ -159,7 +167,8 @@ def test_identical_band_reads_and_account_revision_confirm_sleep_only_after_one_
                 assert proof.reference_coverage == 0.5 and proof.median_duration_minutes == 435
                 assert proof.stable_since == wake + timedelta(minutes=15)
                 assert proof.checked_at == now
-                assert proof.revision_at == wake + timedelta(minutes=2)
+                assert proof.revision_scope == proof_scope
+                assert proof.revision_at == wake + timedelta(minutes=2 if proof_scope == "user_summary" else 1)
                 assert proof.fetched_at == wake + timedelta(minutes=17)
                 # If the report source view selects different sleep facts, the
                 # earlier matching reads cannot confirm the replacement.
@@ -171,8 +180,18 @@ def test_identical_band_reads_and_account_revision_confirm_sleep_only_after_one_
             if minute >= 17:
                 hrv = HrvAnalyzer().analyze(view, {})
                 vitals = OvernightVitalsAnalyzer().analyze(view, {}, sleep)
-                assert (hrv.value_ms, hrv.rhr_bpm, vitals.skin_temperature_delta_c) == (48, 55, 0)
+                if account_state == "missing":
+                    missing = missing_morning_signals({"features": {
+                        "sleep": sleep.model_dump(mode="json"), "hrv": hrv.model_dump(mode="json"),
+                        "overnight_vitals": vitals.model_dump(mode="json"),
+                    }})
+                    assert {"sleep_hrv", "sleep_rhr", "skin_temperature_delta_c"} <= set(missing)
+                else:
+                    assert (hrv.value_ms, hrv.rhr_bpm, vitals.skin_temperature_delta_c) == (48, 55, 0)
             assert db.scalar(select(orm.NotificationDelivery)) is None
+            if minute == 15:
+                job = db.scalar(select(orm.AnalysisJob).filter_by(target_date=DAY))
+                assert job.execution_context == {"origin": "morning_probe", "notification_policy": "suppress"}
 
 
 @pytest.mark.parametrize("options", [

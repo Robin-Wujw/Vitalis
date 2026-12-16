@@ -287,8 +287,11 @@ def _morning_confirmation(repo, user_id: str, today: date, now: datetime) -> Mor
         user_id, today, timezone_name=settings.timezone, until=now,
         checked_at=checked_at, data_until=data_until,
     )
+    reason = None
+    if evidence.proof:
+        reason = "stable_sleep_device" if evidence.proof.revision_scope == "device" else "stable_sleep"
     return MorningCheck(
-        "stable_sleep" if evidence.proof else None, settles_at, checked_at, data_until,
+        reason, settles_at, checked_at, data_until,
         evidence.sleep, evidence.readiness, evidence.band, evidence.recheck_at,
     )
 

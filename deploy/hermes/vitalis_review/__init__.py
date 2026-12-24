@@ -23,6 +23,8 @@ _CHECKS = {"course": {"onset", "persistence", "follow_up"},
            "challenge": {"coverage", "training", "sleep", "discordance"}}
 _COLUMNS = ("day", "stream", "status", "signals", "hrv_ms", "sleep_rhr_bpm", "skin_temp_delta_C",
             "sleep_minutes", "prior_activity_day_training_minutes", "limitations")
+_MATCH = {"WATCH": "single_night_match", "WARNING": "two_night_match", "NO_ALERT": "no_match",
+          "INSUFFICIENT_DATA": "insufficient_data"}
 _SCHEMA = {
     "name": _NAME,
     "description": "近期整体身体状态、恢复波动、上周或上上周状态追问时，先查 28 晚逐日变化和反证。"
@@ -75,7 +77,7 @@ async def complete_review(config, messages, *, transport=None):
 async def _review(role, facts, allowed, complete):
     messages = [
         {"role": "system", "content": _ROLES[role] +
-         '只选择资料中的 WATCH 或 WARNING 日期。仅返回 JSON {"day":"YYYY-MM-DD","check":"英文选项"}。'
+         '只选择资料中的 single_night_match 或 two_night_match 日期。仅返回 JSON {"day":"YYYY-MM-DD","check":"英文选项"}。'
          "不得诊断、编造读数或给出行动指令。"},
         {"role": "user", "content": facts},
     ]
@@ -94,7 +96,7 @@ def _timeline(report):
     rows = []
     for row in report["timeline"]:
         values = row["values"]
-        rows.append([row["day"], row.get("stream"), row["status"], row["signals"], values.get("hrv"),
+        rows.append([row["day"], row.get("stream"), _MATCH[row["status"]], row["signals"], values.get("hrv"),
                      values.get("resting_hr"), values.get("skin_temperature_delta"), row["sleep_minutes"],
                      row["prior_activity_day_training_minutes"], row.get("limitations", [])])
     return {"columns": _COLUMNS, "rows": rows}
@@ -110,6 +112,11 @@ def _project(report):
         "episodes", "reviewers", "detail_state", "next_action", "failure_code",
     ) if k in report}
     result["timeline"] = _timeline(report)
+    result["limits"] = {
+        "cause_ranking": "unsupported", "at_the_time": "unknown", "notification_sent": "unknown",
+        "recovery_confirmed": "unknown",
+        "meaning": "事后回看符合观察规则的日期。不能证明当时已识别、提醒或送达，不能区分疾病和训练等原因。",
+    }
     result["evidence"] = {}
     for n in [report["latest"], *report.get("nights", [])]:
         result["evidence"][n["day"]] = {

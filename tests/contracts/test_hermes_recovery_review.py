@@ -151,3 +151,19 @@ def test_primary_read_failure_is_safe_and_never_triggers_further_work(plugin):
     result = asyncio.run(plugin["investigate"]({}, read, None))
     assert result == {"state": "failed", "failure_code": "review_unavailable",
                       "retryable": True, "next_action": "read_saved_reports"}
+
+
+def test_retrospective_matches_do_not_imply_live_alerts_diagnosis_or_clearance(plugin):
+    data = saved()
+    data["latest"] = {"day": data["period_end"], "readings": {}}
+    data["qualification"] = "retrospective_only"
+    projected = plugin["_project"](data)
+    assert projected["limits"]["cause_ranking"] == "unsupported"
+    assert projected["limits"]["at_the_time"] == "unknown"
+    assert projected["limits"]["notification_sent"] == "unknown"
+    assert projected["limits"]["recovery_confirmed"] == "unknown"
+    assert projected["timeline"]["rows"][1][2] == "single_night_match"
+    assert projected["timeline"]["rows"][2][2] == "two_night_match"
+    assert projected["timeline"]["rows"][3][2] == "no_match"
+    assert projected["episodes"] == data["episodes"]
+    assert data["timeline"][1]["status"] == "WATCH"

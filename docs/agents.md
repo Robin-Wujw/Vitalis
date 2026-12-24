@@ -154,6 +154,8 @@ Linux 的 systemd 模板见 [vitalis-hermes.service](../deploy/systemd/vitalis-h
 
 将 [vitalis_review](../deploy/hermes/vitalis_review/__init__.py) 所在目录装入 `HERMES_HOME/plugins/vitalis_review/`，把 `vitalis_review` 加到 `plugins.enabled` 和相应的 `platform_toolsets`。保留 terminal、skills 和现有访问控制。仅在受信的私聊环境启用。模型使用当前 Hermes 的 custom、chat_completions、default 与已有服务密钥。由部署方将 `VITALIS_REVIEW_BASE_URL` 固定为相同的 HTTPS base URL，不能由对话指定。地址不匹配则只取本地事实，不转向其他供应商。升级后重启网关，保留会话、凭据、私有配置及其它插件。
 
+在仅启用上述工具集的 Hermes 0.21.3 上，将 `tools.tool_search.enabled` 设为字符串 `"off"`，检查实际模型工具表直接包含 `vitalis_investigate`。仅检查插件注册不足以确认主对话能直接调用它。
+
 Hermes 负责决定是否调查、核对证据和回答。只有 current 快照有触发段时，插件才让两个无工具的独立角色并行读取同一精简表格。变化复核选择起点、持续段或后续，反证复核选择覆盖、训练、睡眠或指标分歧。它们看不到对话、病因提示、设备 ID、个人备注和彼此输出。各自最多 12 秒，只能返回已触发日期和限定检查方向。失败或越界的输出丢弃，均失败时按最近触发段查证。每次工具执行最多两次逻辑 GET，明细跨运行、失去新鲜度或读取失败时保留概览。模型无权改动快照、发通知、写反馈或变更训练限制。
 
 ## 验收边界

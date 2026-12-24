@@ -1,65 +1,59 @@
 # Vitalis
 
-[English](README.en.md) | [文档中心](docs/README.md)
+[English](README.en.md) · [看一份晨报](docs/examples/reports/morning.md) · [快速开始](docs/quickstart.md) · [文档中心](docs/README.md)
 
-Vitalis 把 Zepp 的睡眠、活动和训练记录整理为可追溯的个人分析与报告。它是预发布的个人趋势工具，不是医疗设备；缺失观测保持缺失，客户端不能自行编造健康事实或训练处方。
+**Vitalis 是一套可自托管的 Zepp 个人健康分析工具。** 它把你的睡眠、活动和训练记录放在一起，帮你看清哪些指标偏离了平时的水平，变化又持续了多久。
 
-## 看一份报告
+核心分析和报告可在本地运行。需要定时推送时接入 [PushPlus](docs/reports.md)，想用自然语言追问时接入 [Hermes](docs/agents.md)。
 
-以下摘录来自程序生成的[合成日报](docs/examples/reports/daily.md)，没有使用真实健康记录：
+## 从周五到周一，发生了什么？
 
-> **本地日完整事实快照**
+周报在周日结束，身体的变化可能延续到周一。下图展示了合成数据中连续 14 晚的记录。8 月 7 日到 10 日，睡眠心率变异性（HRV）降低，睡眠静息心率和皮温偏差同时升高。**28 晚恢复回顾**把分属两周的这四晚连起来看。
+
+![合成数据，8 月 7 日到 10 日连续四晚，睡眠 HRV 为 40 毫秒，静息心率为每分钟 69 次，皮温偏差为正 0.8 摄氏度。虚线分隔两个自然周。](docs/examples/recovery-review.svg)
+
+> **只算第一周，那几晚各睡了多久？**
 >
-> 2026-10-07 · 数据截至 21:20 · 合成数据
->
-> 睡眠时长：7 小时 26 分钟；步数：6,076 步；力量训练时长：45 分钟。
->
-> 日报同时保留已保存事实、数据质量与覆盖、版本和修正记录；力量动作明细保留 12 / 10 / 8 次的真实组次分布。
+> 周五到周日分别睡了 7 小时 22 分、7 小时 14 分、7 小时 06 分。周一的 6 小时 58 分属于下一周。
 
-完整示例：[晨报](docs/examples/reports/morning.md)、[日报](docs/examples/reports/daily.md)、[晚报](docs/examples/reports/evening.md)、[周报](docs/examples/reports/weekly.md)、[月报](docs/examples/reports/monthly.md)；也可打开[日报 HTML 预览](docs/examples/reports/daily.html)。
+启用 [Hermes 双 Agent 复核](docs/agents.md#逐夜回顾与独立复核)后，遇到这样的变化，一个角色定位值得细看的日期，另一个独立核对可能影响解释的因素，比如睡眠记录有无缺口、训练发生在变化之前还是之后。只问昨晚睡了多久时，Hermes 可以直接读记录。
 
-## 最短演示
+## 按问题选报告
 
-以下命令在仓库根目录执行，使用合成数据，不接触真实 Zepp 账号，也不会发送通知。需要 Python 3.11–3.13；安装使用锁定的 `uv` 依赖。首次安装 `uv` 和依赖需要联网；已有 `uv` 及完整依赖缓存时，可用 `uv sync --locked --offline --extra dev` 安装。安装完成后的演示和本地报告导出不需要网络。
+以下示例都由合成数据生成，点击即可阅读。
 
-```bash
-python -m pip install 'uv==0.12.9'
+| 想了解什么 | 对应的报告示例 |
+| --- | --- |
+| 今天怎么安排训练？ | [晨报](docs/examples/reports/morning.md) · 哪些夜间指标影响了今天的训练建议 |
+| 今天到底练了多少？ | [日报](docs/examples/reports/daily.md) · 两场力量训练分别为 45 和 15 分钟，合计 1 小时 |
+| 和上次相比有进步吗？ | [晚报](docs/examples/reports/evening.md) · 同样重量和组数下，二头肌弯举多做了 6 次 |
+| 上周有哪些变化？ | [周报](docs/examples/reports/weekly.md) · 比较两个完整自然周的睡眠、活动与训练 |
+| 上个月主要练了什么？ | [月报](docs/examples/reports/monthly.md) · 上一个完整自然月的训练频率与项目分布 |
+| 睡眠记录缺了怎么办？ | [数据不足示例](docs/examples/reports/insufficient-data.md) · 列出可用晚数，说明为什么暂时无法比较趋势 |
+
+## 在本机生成这六份示例
+
+准备 Python 3.11–3.13 和 uv 0.12.9，在仓库根目录执行。首次安装依赖需要联网。生成示例使用临时数据库，无需 Zepp 账号、API 令牌或模型密钥，也不会发送通知。
+
+```sh
 uv sync --locked --extra dev
+uv run --locked --extra dev python tools/generate_report_examples.py --output .tmp/vitalis-preview
 ```
 
-PowerShell 设置显式 mock 环境后，在一个新路径创建数据库并生成报告：
+看到 `generated 6 report examples; no notifications sent` 后，用浏览器打开 `.tmp/vitalis-preview/morning.html`。同目录的 `daily.charts.html` 可查看图表，`daily.md` 可直接阅读或复制。再次执行会更新该目录的示例文件。
 
-```powershell
-$env:ZEPP_MOCK = 'true'
-$env:VITALIS_ENV = 'test'
-$env:DATABASE_URL = 'sqlite:///./demo.db'
-uv run --locked --extra dev vitalis demo --database .\demo.db --day 2026-10-07
-# 按 docs/quickstart.md 启动 API 并配置 Bearer 后导出
-uv run --locked --extra dev vitalis api report daily --day 2026-10-07 --format markdown --output .\daily.md
-Get-Content .\daily.md
-```
+想自己调用 API、导出某天的报告，或换成自己的设备记录，请继续看[快速开始](docs/quickstart.md)。
 
-`demo` 只接受不存在的 `.db`/`.sqlite` 文件；`report` 从已保存分析读取，写入新文件并拒绝覆盖，不启动同步、不发送 PushPlus。`Get-Content` 会显示刚生成的可读 Markdown。晨报、晚报、周报和月报把 `daily` 替换为相应 kind；日报保留完整本地日事实快照，晚报是面向阅读的当日复盘。完整 API 读取、令牌和真实连接步骤见[快速开始](docs/quickstart.md)。
+## 数据如何流转
 
-## 产品边界
+1. **采集与分析**　后台 worker 同步 [Zepp](docs/zepp.md) 记录，按来源、设备、单位和日期核对数据，保存分析时能看到的事实和个人参照。
+2. **读取与推送**　API、报告和可选的 PushPlus 推送共用已保存的分析结果。迟到的数据会触发相关日期重算，缺失记录保留为空。没有训练记录的日子不能直接算作休息日。
+3. **对话与隐私**　Hermes 通过有权限范围的 API 读取记录。启用模型复核会把最多 28 晚的相关指标发给配置的模型服务。只有你明确要求记录时，Hermes 才会写入反馈。
 
-- Zepp 数据经同步、规范化和来源核对后进入持久分析快照；API、PushPlus 和 Hermes 读取同一结果。
-- 用户范围的 HTTP 请求使用绑定用户的 Bearer 令牌；`X-User-Id` 不能代替鉴权。调度器只由独立 `worker` 启动。
-- 报告区分事实、比较、分析和建议；发送被受理不等于已送达、已读、接受或目标完成。
-- Hermes 是可选对话入口，只在用户明确授权时记录反馈；产品 Skill 是可离仓的薄 HTTP 客户端，不重新计算健康事实。
+Vitalis 处于预发布阶段，用于观察个人趋势。穿戴设备读数无法确定病因或确认康复。事后回顾发现变化，也不能证明当时已发出提醒。
 
-## 按角色查找
+## 深入了解
 
-- 第一次运行和 API 读取：[快速开始](docs/quickstart.md)
-- 报告周期、PushPlus 与 Hermes：[报告与渠道](docs/reports.md)
-- 接下来要做的改动：[改动计划](docs/plan/README.md)
-- 模块职责与数据流：[当前架构](docs/architecture.md)
-- 字段、单位、缺失和时间资格：[数据合同](docs/data-contracts.md)
-- Zepp 连接与协议边界：[Zepp](docs/zepp.md)
-- Skill、Bearer 和客户端边界：[智能体集成](docs/agents.md)
-- 配置、worker、备份和排障：[运维](docs/operations.md)
-- 本地合并、服务器发布和换库：[发布与部署 SOP](docs/deployment.md)
-- 仓库开发：[AGENTS.md](AGENTS.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)
-- 安全报告：[SECURITY.md](SECURITY.md)；第三方原文：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
-
-Vitalis 本身当前没有在 `pyproject.toml` 或仓库根目录声明许可证；不要把第三方 MIT/Apache 声明误读为 Vitalis 的许可证。
+- **使用与部署**　[连接 Zepp](docs/zepp.md#网页登录主入口) · [报告与渠道](docs/reports.md) · [接入 Hermes](docs/agents.md) · [运维与排障](docs/operations.md)
+- **开发与发布**　[当前架构](docs/architecture.md) · [数据合同](docs/data-contracts.md) · [改动计划](docs/plan/README.md) · [参与开发](CONTRIBUTING.md) · [发布流程](docs/deployment.md)
+- **安全与许可**　[安全报告](SECURITY.md) · [第三方声明](THIRD_PARTY_NOTICES.md)。Vitalis 项目本身尚未声明许可证。

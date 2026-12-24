@@ -1,20 +1,20 @@
 # Vitalis
 
-[中文](README.md) | [Documentation](docs/README.md)
+[中文](README.md) · [Quickstart](docs/quickstart.md) · [Architecture](docs/architecture.md) · [Documentation](docs/README.md)
 
-Vitalis turns Zepp sleep, activity, and workout observations into traceable personal reports. It is a pre-release, non-medical trend tool: missing observations stay missing, and clients must not invent health facts or prescriptions.
+Vitalis is a self-hosted, pre-release tool that compares Zepp sleep, activity and workout records with your own recent patterns. Reports run locally. PushPlus delivery is optional. Enabling [Hermes review](docs/agents.md#逐夜回顾与独立复核) sends up to 28 nights of relevant measurements to your configured model service.
 
-## Short demo
+![Synthetic data for August 3–16. From Friday to Monday, sleep HRV fell to 40 ms, sleeping resting heart rate rose to 69 bpm and skin temperature deviation rose to +0.8 °C.](docs/examples/recovery-review.svg)
 
-From the repository root, install locked dependencies and create a synthetic database. For export, start the API and configure a Bearer token as described in the quickstart:
+**Four nights across two weeks.** In this synthetic example, sleep HRV fell while resting heart rate and skin temperature rose. The 28-night review keeps Friday through Monday together. A question about the first week covers Friday through Sunday only. Wearable readings cannot establish a diagnosis.
 
-```powershell
-python -m pip install 'uv==0.12.9'
+**Sample reports in Chinese** · [Morning](docs/examples/reports/morning.md) · [Daily](docs/examples/reports/daily.md) · [Evening](docs/examples/reports/evening.md) · [Weekly](docs/examples/reports/weekly.md) · [Monthly](docs/examples/reports/monthly.md) · [Missing data](docs/examples/reports/insufficient-data.md)
+
+## Try it locally
+
+With Python 3.11–3.13 and uv 0.12.9, run these commands from the repository root. Then open `.tmp/vitalis-preview/morning.html` in your browser. The demo needs no credentials and sends no notifications.
+
+```sh
 uv sync --locked --extra dev
-$env:ZEPP_MOCK = 'true'; $env:VITALIS_ENV = 'test'; $env:DATABASE_URL = 'sqlite:///./demo.db'
-uv run --locked --extra dev vitalis demo --database .\demo.db --day 2026-10-07
-uv run --locked --extra dev vitalis api report daily --day 2026-10-07 --format markdown --output .\daily.md
-Get-Content .\daily.md
+uv run --locked --extra dev python tools/generate_report_examples.py --output .tmp/vitalis-preview
 ```
-
-The report command reads persisted analysis, refuses to overwrite a file, and does not send a notification. See the [Chinese quickstart](docs/quickstart.md) for API, tokens, Zepp, and operations. The [documentation hub](docs/README.md) lists the current guides.

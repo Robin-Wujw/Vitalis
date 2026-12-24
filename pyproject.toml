@@ -67,6 +67,7 @@ only-include = [
     "docs/agents.md",
     "docs/operations.md",
     "docs/examples/reports",
+    "docs/examples/recovery-review.svg",
     "skills/vitalis/SKILL.md",
     "skills/vitalis/references/api.md",
     "skills/vitalis/scripts/vitalis_api.py",

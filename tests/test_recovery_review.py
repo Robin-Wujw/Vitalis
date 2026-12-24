@@ -1,6 +1,8 @@
 """Synthetic multiday investigation, independent of a user's suggested explanation."""
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 
@@ -46,6 +48,19 @@ def test_calendar_followup_never_borrows_next_mondays_shorter_sleep():
     assert first.sleep_days == 2 and first.sleep_coverage == pytest.approx(2 / 3, abs=.0001)
     raw.sleep_by_day[ago(8)]["device_id"] = "another"
     assert review(raw).episodes[0].week_parts[0].sleep_minutes_range is None
+
+
+def test_readme_plot_uses_the_same_synthetic_nights_as_the_cross_week_review():
+    chart = ElementTree.parse(Path(__file__).parents[1] / "docs/examples/recovery-review.svg")
+    snapshot = review(series((10, 9, 8, 7)))
+    nights = snapshot.nights[-15:-1]
+    assert [n.day.day for n in nights if n.signals] == [7, 8, 9, 10]
+    for metric in ("hrv", "resting_hr", "skin_temperature_delta"):
+        line = chart.find(f".//{{*}}polyline[@id='{metric}']")
+        points = [tuple(map(float, item.split(","))) for item in line.attrib["points"].split()]
+        assert len(points) == len(nights)
+        for point, night in zip(points, nights, strict=True):
+            assert point == pytest.approx((night.day.day, night.readings[metric].value))
 
 
 def test_first_pass_finds_past_cross_week_change_even_with_an_unremarkable_latest_night():

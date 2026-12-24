@@ -47,6 +47,24 @@ def test_first_use_and_developer_routes_are_short_and_current():
     assert len(_read("skills/vitalis/SKILL.md").splitlines()) <= 150
 
 
+def test_landing_pages_link_readable_examples_and_use_the_isolated_generator():
+    for name in ("README.md", "README.en.md"):
+        page = _read(name)
+        for report in ("morning", "daily", "evening", "weekly", "monthly", "insufficient-data"):
+            assert f"](docs/examples/reports/{report}.md)" in page
+        assert "](docs/examples/recovery-review.svg)" in page
+        assert "tools/generate_report_examples.py --output .tmp/" in page
+        assert "](docs/quickstart.md)" in page
+        assert "](docs/agents.md" in page
+
+
+def test_quickstart_provisions_read_access_before_starting_the_demo_api():
+    guide = _read("docs/quickstart.md")
+    assert guide.index("vitalis demo") < guide.index("token issue --user demo --scope read") < guide.index("vitalis serve")
+    assert "VITALIS_ACCESS_TOKEN_FILE" in guide
+    assert r"C:\Users\Public" not in guide
+
+
 def test_runtime_examples_track_api_worker_and_authentication():
     paths = app.openapi()["paths"]
     assert "/api/data-status" in paths

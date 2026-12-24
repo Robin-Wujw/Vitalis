@@ -227,6 +227,7 @@ def sdist_sources() -> set[str]:
             sources.add(f"docs/examples/reports/{kind}{suffix}")
     sources.update(f"docs/examples/reports/{kind}.charts.html" for kind in ("morning", "daily", "evening", "weekly", "monthly"))
     sources.add("docs/examples/reports/manifest.json")
+    sources.add("docs/examples/recovery-review.svg")
     sources.update(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs" / "plan").glob("*.md"))
     package_dir = ROOT / "src" / "vitalis"
     sources.update(

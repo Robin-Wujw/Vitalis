@@ -148,6 +148,14 @@ Linux 的 systemd 模板见 [vitalis-hermes.service](../deploy/systemd/vitalis-h
 
 用 `systemctl status vitalis-token-renewal.timer vitalis-token-renewal.service` 和 `journalctl -u vitalis-token-renewal.service` 排查。失败输出只包含安全状态/原因，不输出凭据或健康响应；当前只记录本机日志和 failed unit 状态，不额外发送通知。每次发布时 renewal unit 与 API、worker、alerts、Hermes 一起更新到同一候选 SHA。
 
+## 逐夜回顾与独立复核
+
+`query recovery-review [--day D]` 用 read 权限读取 `GET /api/intelligence/recovery-review`。D 是快照截止日，默认今天。加 `--start A --end B` 取得同一窗口内连续 1～7 晚的原始判断依据。无快照返回 404，范围越界返回 422。新发布前的快照没有这份回顾，等同日分析成功后再查。服务端不会在 GET 时计算或排任务。
+
+将 [vitalis_review](../deploy/hermes/vitalis_review/__init__.py) 所在目录装入 `HERMES_HOME/plugins/vitalis_review/`，把 `vitalis_review` 加到 `plugins.enabled` 和相应的 `platform_toolsets`。保留 terminal、skills 和现有访问控制。仅在受信的私聊环境启用。模型使用当前 Hermes 的 custom、chat_completions、default 与已有服务密钥。由部署方将 `VITALIS_REVIEW_BASE_URL` 固定为相同的 HTTPS base URL，不能由对话指定。地址不匹配则只取本地事实，不转向其他供应商。升级后重启网关，保留会话、凭据、私有配置及其它插件。
+
+Hermes 负责决定是否调查、核对证据和回答。只有 current 快照有触发段时，插件才让两个无工具的独立角色并行读取同一精简表格。变化复核选择起点、持续段或后续，反证复核选择覆盖、训练、睡眠或指标分歧。它们看不到对话、病因提示、设备 ID、个人备注和彼此输出。各自最多 12 秒，只能返回已触发日期和限定检查方向。失败或越界的输出丢弃，均失败时按最近触发段查证。每次工具执行最多两次逻辑 GET，明细跨运行、失去新鲜度或读取失败时保留概览。模型无权改动快照、发通知、写反馈或变更训练限制。
+
 ## 验收边界
 
 离仓 Skill 的 mock 和合同测试只证明客户端边界、Bearer 处理和 JSON 合同；静态文档断言通过不证明 LLM 实际遵循回答规则，也不证明真实 Hermes 环境、真实 Zepp 账户、浏览器扩展或 PushPlus 已联调。实际接入要在新临时目录使用合成数据，保存任务状态但不发送真实通知。遇到 401/403、404、网络错误、未完成任务和 `uncertain` 投递分别说明，不把其中任一项写成无数据或成功。
@@ -158,6 +166,7 @@ Linux 的 systemd 模板见 [vitalis-hermes.service](../deploy/systemd/vitalis-h
 
 | 合成多轮场景 | 通过条件 |
 | --- | --- |
+| 最近身体怎么样，追问上上周，再暗示生病 | 首轮主动发现跨周多指标变化，追问沿用日期和证据，暗示不升级为病因；单项、缺失、基线不足以及复核失败不过度判断，整段无写入。 |
 | “昨天的容量多少”，记录含未知计重方式、自重和缺值 | 同一轮调用 strength-review，先给可计算名义量、分组和自重次数；不先问最大耐受量，不填零，不报生理容量分数。 |
 | 已完成训练问效果，目标此前已说明 | 查必要历史后给具体组间观察，不重问目标，不附长审计或反复 RIR 教育；仅用户问调整或有明确风险时给相关建议。 |
 | 只问近期跑步是否进步，随后再问下周怎么调整 | 首轮给判断与关键证据后结束，无重复不确定性、距离能力复述、无关漂移缺口或通用建议尾段；追问后正常给具体建议。 |

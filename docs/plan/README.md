@@ -48,7 +48,7 @@ Vitalis 已有从 Zepp 取数、分析、保存报告，再通过 API、PushPlus
 | 优先级 | 要确认的事情 | 还缺什么 |
 | --- | --- | --- |
 | P0 | [连续一周确认晨报没有提前发](wake-triggered-morning.md) | 新规则上线后的逐日记录，以及用户对收到时间的确认。 |
-| P0 | [恢复 Hermes 模型可用性并验收新工作流](hermes-model-availability.md) | 模型目录、单轮调用和 `/model` 路由已通过；待候选 release 的常驻网关、全部服务和本人私聊验收。 |
+| P0 | [验收 Hermes 的健康调查和教练对话](hermes-model-availability.md) | 已恢复独立网关。验证跨周异常回顾、反证和数据缺口，保留本人私聊验收。 |
 | P1 | [核对力量动作、重量和候选评分](strength-muscle-mapping.md) | 常用动作的真实记录、负重含义和评分案例；无依据的映射不补全。 |
 | P1 | [验证身体变化提示与个人体感是否一致](feeling-calibration.md) | 需要有明确自评的独立观察日，分开检验可用时间、提前量和漏报。 |
 | P2 | [用手机实际提交一次报告反馈](feedback-tags.md) | 用户自愿提交，并核对保存、重算和防重复。 |

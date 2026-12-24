@@ -52,6 +52,7 @@ from vitalis.intelligence.facts import facts_for_day
 from vitalis.intelligence.profile import RawDailyProfile
 from vitalis.intelligence.readiness import apply_readiness, body_signal_warning, readiness_score
 from vitalis.intelligence.recovery_course import overnight_change
+from vitalis.intelligence.recovery_review import RecoveryReview, build_recovery_review
 from vitalis.intelligence.training_response import TrainingResponseEngine
 from vitalis.intelligence.weekly import WeeklyProfileEngine
 from vitalis.intelligence.report_periods import resolve_month_period, resolve_week_period
@@ -112,6 +113,7 @@ class AnalysisTrace:
     result: AnalysisResult
     detected_events: tuple[HealthEvent, ...]
     prepared_raw: RawDailyProfile
+    recovery_review: RecoveryReview
 
 
 DailyBuilder = Callable[[str, RawDailyProfile, Mapping[str, object]], DailyProfile]
@@ -276,6 +278,7 @@ def analyze_with_trace(
         ),
         detected_events=detected_events,
         prepared_raw=raw,
+        recovery_review=build_recovery_review(raw, request.analysis_run_id),
     )
 
 

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from vitalis.entrypoints.api.deps import require_scope, require_user_id
 from vitalis.entrypoints.api.date_windows import date_window
+from vitalis.intelligence.recovery_review import RecoveryReviewView
 from vitalis.intelligence.contracts import (
     AgentContext,
     DecisionExplanation,
@@ -75,6 +76,22 @@ def trends(
     user_id: str = Depends(require_user_id),
 ) -> TrendResponse:
     return _snapshot_or_404(get_intelligence_query().trends(user_id, day))
+
+
+@router.get("/recovery-review", operation_id="get_recovery_review",
+            response_model=RecoveryReviewView, response_model_exclude_unset=True,
+            summary="Read a saved 28-night retrospective with up to seven nights of evidence")
+def recovery_review(
+    day: date | None = None,
+    start: date | None = None,
+    end: date | None = None,
+    user_id: str = Depends(require_user_id),
+) -> dict:
+    try:
+        result = get_intelligence_query().recovery_review(user_id, day, start=start, end=end)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _snapshot_or_404(result)
 
 
 @router.get("/running", operation_id="get_running_analysis", summary="Read saved running facts and qualified comparisons")

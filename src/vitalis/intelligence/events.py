@@ -189,6 +189,15 @@ class HealthEventEngine:
         )
 
 
+def body_signal_evaluable(metric: str, item: dict, *, watch: bool) -> bool:
+    """Data needed to test a signal, regardless of its value or direction."""
+    if item.get("status") != "AVAILABLE":
+        return False
+    if watch and (item.get("robust_z") is None or item.get("reference_days", 0) < 21):
+        return False
+    return item.get("robust_z" if metric == "skin_temperature_delta" else "percent") is not None
+
+
 def detect_body_signal_warning(
     user_id: str,
     target_day: date,
@@ -210,17 +219,17 @@ def detect_body_signal_warning(
     for metric, label in names.items():
         item = signals.get(metric) or {}
         adverse = "below" if metric == "hrv" else "above"
-        if item.get("status") != "AVAILABLE" or item.get("direction") != adverse:
+        if not body_signal_evaluable(metric, item, watch=watch) or item.get("direction") != adverse:
             continue
         percent, z = item.get("percent"), item.get("robust_z")
-        if watch and (z is None or abs(z) < 2 or item.get("reference_days", 0) < 21):
+        if watch and abs(z) < 2:
             continue
         if metric == "skin_temperature_delta":
-            if z is None or z < 1.5:
+            if z < 1.5:
                 continue
             value, unit = z, "z"
         else:
-            if percent is None or abs(percent) < 10:
+            if abs(percent) < 10:
                 continue
             value, unit = percent, "%"
         evidence.append(HealthEventEvidence(fact=metric, fact_label=label, value=value, unit=unit))

@@ -39,6 +39,12 @@ Zepp / mock
 
 ## 信任边界
 
+### 近期状态调查
+
+分析时，`application/analysis.py` 将同一份账户口径数据交给 `intelligence/recovery_review.py`。它按睡眠日回看 28 晚，复用现有身体变化判断，保留连续触发段、逐夜参照、睡眠与前一活动日训练。发布事务在相同输入检查和运行 ID 下写入独立的 `recovery_review` 快照。历史回看不写事件生命周期，不参与训练决策，不改变报告排版。没有新增数据库表。
+
+查询按用户、截止日和版本读取快照，沿用同日 last-good 状态。Hermes 组织对话，复杂回顾按需让两个独立的模型调用各自选择调查重点和反证，最多补读一次同版本明细。单项查询、推送和 worker 不依赖模型服务。模型不可用时，已保存的回顾仍可直接查询。各角色及失败处理见[智能体集成](agents.md#逐夜回顾与独立复核)。
+
 `intelligence/recorded_context.py` 是补充观测汇总的唯一计算入口，结果随日报和周报保存。`report_recorded_context.py` 只组织这些已保存字段的文字；API 的公开 view 与完整报告保留同一来源、日期和资格，Hermes 不再自行计算目标达成或补充指标趋势。
 
 Bearer 令牌在库中只保存摘要，绑定本地用户和 `read`、`analyze`、`sync`、`feedback`、`manage`、`coach`、`source_raw` scope；`X-User-Id` 不能单独认证。`source_raw` 单独保护原始厂商 GET 任务和原文读取，不隐含于 read/sync/coach。厂商凭据与令牌加密密钥分离保存。API 默认回环监听，公网部署需要 TLS、网关和来源配置。配对码、浏览器链接令牌、同步 attempt 和通知状态都不是健康观测。

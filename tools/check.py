@@ -138,6 +138,7 @@ def clients_checks(ci: bool) -> list[Check]:
             "tests/contracts/test_hermes_launcher.py",
             "tests/contracts/test_hermes_coaching.py",
             "tests/contracts/test_hermes_conversation_policy.py",
+            "tests/contracts/test_hermes_recovery_review.py",
             "tests/contracts/test_coach_bundle.py",
         ), timeout=180),
     ]
@@ -216,6 +217,9 @@ def sdist_sources() -> set[str]:
         "tools/extract_zepp_strength_catalog.py", "tools/extract_zepp_sport_catalog.py",
         "tools/validate_running_performance.py",
         "tools/run_hermes.py",
+        "deploy/hermes/SOUL.md",
+        "deploy/hermes/vitalis_review/plugin.yaml",
+        "deploy/hermes/vitalis_review/__init__.py",
         "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.en.md",
     }
     for kind in ("morning", "daily", "evening", "weekly", "monthly", "insufficient-data"):

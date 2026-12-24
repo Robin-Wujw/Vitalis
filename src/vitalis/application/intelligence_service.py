@@ -366,6 +366,10 @@ class IntelligenceCommand:
                 repo.save_recommendation(recommendation)
                 self._save_snapshot(repo, run.id, daily, "daily", target, target)
                 self._save_snapshot(
+                    repo, run.id, trace.recovery_review, "recovery_review",
+                    trace.recovery_review.period_start, target,
+                )
+                self._save_snapshot(
                     repo,
                     run.id,
                     weekly,
@@ -550,11 +554,11 @@ class IntelligenceQuery:
         self, user_id: str, profile_type: str, day: date | None = None
     ) -> dict:
         target = day or self._today_factory()
-        if profile_type not in {"daily", "weekly", "monthly"}:
-            raise ValueError("report state only supports daily, weekly, or monthly")
+        if profile_type not in {"daily", "weekly", "monthly", "recovery_review"}:
+            raise ValueError("unsupported analysis snapshot type")
         with self._uow_factory() as uow:
             repo = uow.repository
-            if profile_type == "daily":
+            if profile_type in {"daily", "recovery_review"}:
                 current = repo.latest_analysis_snapshot(user_id, profile_type, target)
                 last_good = repo.latest_good_analysis_snapshot(user_id, profile_type, target)
             else:
@@ -637,6 +641,38 @@ class IntelligenceQuery:
         if state["last_good_snapshot"] is None:
             return None
         return self._attach_report_state(DailyProfile.model_validate(state), state)
+
+    def recovery_review(
+        self, user_id: str, day: date | None = None, *, start: date | None = None, end: date | None = None,
+    ) -> dict | None:
+        """Return one compact saved review and an optional same-run detail slice."""
+        from vitalis.intelligence.recovery_review import WINDOW
+
+        target = day or self._today_factory()
+        if (start is not None or end is not None) and (
+            start is None or end is None or not 0 <= (end - start).days < 7
+            or end > target or (target - start).days >= WINDOW
+        ):
+            raise ValueError("逐夜明细需在同一份 28 天回顾内，起止日期齐全且最多 7 天")
+        state = self.report_state(user_id, "recovery_review", target)
+        if state["last_good_snapshot"] is None:
+            return None
+        nights = state.pop("nights")
+        state.pop("user_id")
+        state["latest"] = nights[-1]
+        state["timeline"] = [
+            {
+                "day": n["day"], "status": n["status"], "signals": n["signals"],
+                "stream": n["stream"], "limitations": n["limitations"],
+                "values": {name: r["value"] for name, r in n["readings"].items()},
+                "sleep_minutes": n["sleep"]["value"] if n["sleep"] else None,
+                "prior_activity_day_training_minutes": n["previous_training"]["value"] if n["previous_training"] else None,
+            }
+            for n in nights
+        ]
+        if start is not None:
+            state["nights"] = [n for n in nights if start.isoformat() <= n["day"] <= end.isoformat()]
+        return state
 
     def morning_briefing(
         self, user_id: str, day: date | None = None

@@ -59,6 +59,7 @@ The complete service contract remains available from `GET /openapi.json`.
 | `get_product_summary` | GET | `/api/product/summary` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
 | `get_public_report_view` | GET | `/api/reports/{kind}/view` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
 | `get_race_equivalence` | GET | `/api/coach/race-equivalence` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
+| `get_recovery_review` | GET | `/api/intelligence/recovery-review` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
 | `get_report` | GET | `/api/reports/{kind}` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
 | `get_report_chart_page` | GET | `/api/reports/{kind}/charts.html` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
 | `get_report_chart_svg` | GET | `/api/reports/{kind}/charts/{chart_key}.svg` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
@@ -2867,6 +2868,71 @@ None.
         "additionalProperties": true,
         "title": "Response Get Race Equivalence",
         "type": "object"
+      }
+    }
+  }
+}
+```
+
+#### Response 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504
+
+- 400: Bad Request
+- 401: Unauthorized
+- 403: Forbidden
+- 404: Not Found
+- 405: Method Not Allowed
+- 409: Conflict
+- 410: Gone
+- 413: Content Too Large
+- 422: Unprocessable Content
+- 429: Too Many Requests
+- 500: Internal Server Error
+- 502: Bad Gateway
+- 503: Service Unavailable
+- 504: Gateway Timeout
+
+```json
+{
+  "content": {
+    "application/json": {
+      "schema": {
+        "$ref": "#/components/schemas/APIError"
+      }
+    }
+  }
+}
+```
+
+### get_recovery_review
+
+`GET /api/intelligence/recovery-review`
+
+Read a saved 28-night retrospective with up to seven nights of evidence
+
+#### Parameters
+
+| Name | In | Required | Schema (type / default / enum / constraints) | Description |
+| --- | --- | --- | --- | --- |
+| Authorization | header | no | {"default": "", "title": "Authorization", "type": "string"} |  |
+| X-User-Id | header | no | {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "X-User-Id"} |  |
+| day | query | no | {"anyOf": [{"format": "date", "type": "string"}, {"type": "null"}], "title": "Day"} |  |
+| end | query | no | {"anyOf": [{"format": "date", "type": "string"}, {"type": "null"}], "title": "End"} |  |
+| start | query | no | {"anyOf": [{"format": "date", "type": "string"}, {"type": "null"}], "title": "Start"} |  |
+
+#### Request body
+
+None.
+
+#### Response 200
+
+- 200: Successful Response
+
+```json
+{
+  "content": {
+    "application/json": {
+      "schema": {
+        "$ref": "#/components/schemas/RecoveryReviewView"
       }
     }
   }
@@ -10167,6 +10233,49 @@ Each reachable component is rendered once; `$ref` values name the headings below
 }
 ```
 
+### #/components/schemas/Episode
+
+```json
+{
+  "properties": {
+    "flagged_days": {
+      "title": "Flagged Days",
+      "type": "integer"
+    },
+    "last_signal": {
+      "format": "date",
+      "title": "Last Signal",
+      "type": "string"
+    },
+    "signals": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Signals",
+      "type": "array"
+    },
+    "start": {
+      "format": "date",
+      "title": "Start",
+      "type": "string"
+    },
+    "sustained": {
+      "title": "Sustained",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "start",
+    "last_signal",
+    "flagged_days",
+    "signals",
+    "sustained"
+  ],
+  "title": "Episode",
+  "type": "object"
+}
+```
+
 ### #/components/schemas/EventAcknowledgement
 
 ```json
@@ -12005,6 +12114,91 @@ Each reachable component is rendered once; `$ref` values name the headings below
 }
 ```
 
+### #/components/schemas/Minutes
+
+```json
+{
+  "properties": {
+    "date_basis": {
+      "enum": [
+        "sleep_day",
+        "activity_day"
+      ],
+      "title": "Date Basis",
+      "type": "string"
+    },
+    "day": {
+      "format": "date",
+      "title": "Day",
+      "type": "string"
+    },
+    "fetched_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Fetched At"
+    },
+    "observed_at": {
+      "format": "date",
+      "title": "Observed At",
+      "type": "string"
+    },
+    "qualification": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Qualification"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "source_field": {
+      "title": "Source Field",
+      "type": "string"
+    },
+    "source_scope": {
+      "title": "Source Scope",
+      "type": "string"
+    },
+    "unit": {
+      "const": "min",
+      "default": "min",
+      "title": "Unit",
+      "type": "string"
+    },
+    "value": {
+      "title": "Value",
+      "type": "number"
+    }
+  },
+  "required": [
+    "day",
+    "date_basis",
+    "value",
+    "source",
+    "source_scope",
+    "source_field",
+    "observed_at",
+    "fetched_at",
+    "qualification"
+  ],
+  "title": "Minutes",
+  "type": "object"
+}
+```
+
 ### #/components/schemas/MissingUserInput
 
 ```json
@@ -13600,6 +13794,94 @@ Each reachable component is rendered once; `$ref` values name the headings below
     "history_end"
   ],
   "title": "MuscleTrainingHistory",
+  "type": "object"
+}
+```
+
+### #/components/schemas/Night
+
+```json
+{
+  "properties": {
+    "day": {
+      "format": "date",
+      "title": "Day",
+      "type": "string"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Limitations",
+      "type": "array"
+    },
+    "previous_training": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Minutes"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "readings": {
+      "additionalProperties": {
+        "$ref": "#/components/schemas/Reading"
+      },
+      "title": "Readings",
+      "type": "object"
+    },
+    "signals": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Signals",
+      "type": "array"
+    },
+    "sleep": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Minutes"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "status": {
+      "enum": [
+        "WATCH",
+        "WARNING",
+        "NO_ALERT",
+        "INSUFFICIENT_DATA"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "stream": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Stream"
+    }
+  },
+  "required": [
+    "day",
+    "status",
+    "signals",
+    "stream",
+    "limitations",
+    "readings",
+    "sleep",
+    "previous_training"
+  ],
+  "title": "Night",
   "type": "object"
 }
 ```
@@ -16959,6 +17241,144 @@ Each reachable component is rendered once; `$ref` values name the headings below
 }
 ```
 
+### #/components/schemas/Reading
+
+```json
+{
+  "properties": {
+    "baseline": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Baseline"
+    },
+    "compared_values": {
+      "items": {
+        "type": "number"
+      },
+      "title": "Compared Values",
+      "type": "array"
+    },
+    "comparison_nights": {
+      "title": "Comparison Nights",
+      "type": "integer"
+    },
+    "coverage_ratio": {
+      "title": "Coverage Ratio",
+      "type": "number"
+    },
+    "device_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Device Id"
+    },
+    "fetched_at": {
+      "format": "date-time",
+      "title": "Fetched At",
+      "type": "string"
+    },
+    "observed_at": {
+      "format": "date-time",
+      "title": "Observed At",
+      "type": "string"
+    },
+    "percent": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Percent"
+    },
+    "qualification": {
+      "title": "Qualification",
+      "type": "string"
+    },
+    "reference_days": {
+      "title": "Reference Days",
+      "type": "integer"
+    },
+    "reference_end": {
+      "format": "date",
+      "title": "Reference End",
+      "type": "string"
+    },
+    "reference_start": {
+      "format": "date",
+      "title": "Reference Start",
+      "type": "string"
+    },
+    "robust_z": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Robust Z"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "source_field": {
+      "title": "Source Field",
+      "type": "string"
+    },
+    "source_scope": {
+      "title": "Source Scope",
+      "type": "string"
+    },
+    "unit": {
+      "title": "Unit",
+      "type": "string"
+    },
+    "value": {
+      "title": "Value",
+      "type": "number"
+    }
+  },
+  "required": [
+    "value",
+    "unit",
+    "source",
+    "source_scope",
+    "device_id",
+    "source_field",
+    "qualification",
+    "observed_at",
+    "fetched_at",
+    "baseline",
+    "reference_start",
+    "reference_end",
+    "reference_days",
+    "coverage_ratio",
+    "comparison_nights",
+    "compared_values",
+    "robust_z",
+    "percent"
+  ],
+  "title": "Reading",
+  "type": "object"
+}
+```
+
 ### #/components/schemas/RecommendationInstance
 
 ```json
@@ -17830,6 +18250,212 @@ Each reachable component is rendered once; `$ref` values name the headings below
   ],
   "title": "RecoveryOutcome",
   "type": "string"
+}
+```
+
+### #/components/schemas/RecoveryReviewView
+
+```json
+{
+  "properties": {
+    "analysis_run_id": {
+      "title": "Analysis Run Id",
+      "type": "string"
+    },
+    "comparable_days": {
+      "title": "Comparable Days",
+      "type": "integer"
+    },
+    "coverage_ratio": {
+      "title": "Coverage Ratio",
+      "type": "number"
+    },
+    "date_basis": {
+      "const": "sleep_day",
+      "default": "sleep_day",
+      "title": "Date Basis",
+      "type": "string"
+    },
+    "decision_policy_version": {
+      "default": "13.0",
+      "title": "Decision Policy Version",
+      "type": "string"
+    },
+    "episodes": {
+      "items": {
+        "$ref": "#/components/schemas/Episode"
+      },
+      "maxItems": 28,
+      "title": "Episodes",
+      "type": "array"
+    },
+    "evidence_version": {
+      "default": "2026-09a",
+      "title": "Evidence Version",
+      "type": "string"
+    },
+    "failure_code": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Failure Code"
+    },
+    "generated_at": {
+      "format": "date-time",
+      "title": "Generated At",
+      "type": "string"
+    },
+    "intelligence_version": {
+      "default": "25.0",
+      "title": "Intelligence Version",
+      "type": "string"
+    },
+    "job_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Job Id"
+    },
+    "last_good_snapshot": {
+      "additionalProperties": true,
+      "title": "Last Good Snapshot",
+      "type": "object"
+    },
+    "latest": {
+      "$ref": "#/components/schemas/Night"
+    },
+    "next_action": {
+      "title": "Next Action",
+      "type": "string"
+    },
+    "nights": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/components/schemas/Night"
+          },
+          "maxItems": 7,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Nights"
+    },
+    "observed_days": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Observed Days",
+      "type": "object"
+    },
+    "period_end": {
+      "format": "date",
+      "title": "Period End",
+      "type": "string"
+    },
+    "period_start": {
+      "format": "date",
+      "title": "Period Start",
+      "type": "string"
+    },
+    "qualification": {
+      "const": "retrospective_only",
+      "default": "retrospective_only",
+      "title": "Qualification",
+      "type": "string"
+    },
+    "rule": {
+      "default": "body-signal-2",
+      "title": "Rule",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_mode": {
+      "enum": [
+        "real",
+        "mock",
+        "replay",
+        "unknown"
+      ],
+      "title": "Source Mode",
+      "type": "string"
+    },
+    "stale_since": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Stale Since"
+    },
+    "state": {
+      "enum": [
+        "current",
+        "queued",
+        "running",
+        "stale",
+        "failed"
+      ],
+      "title": "State",
+      "type": "string"
+    },
+    "timeline": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineNight"
+      },
+      "maxItems": 28,
+      "minItems": 28,
+      "title": "Timeline",
+      "type": "array"
+    },
+    "timezone": {
+      "title": "Timezone",
+      "type": "string"
+    }
+  },
+  "required": [
+    "analysis_run_id",
+    "source_mode",
+    "generated_at",
+    "timezone",
+    "period_start",
+    "period_end",
+    "comparable_days",
+    "coverage_ratio",
+    "observed_days",
+    "episodes",
+    "state",
+    "failure_code",
+    "next_action",
+    "last_good_snapshot",
+    "stale_since",
+    "job_id",
+    "timeline",
+    "latest"
+  ],
+  "title": "RecoveryReviewView",
+  "type": "object"
 }
 ```
 
@@ -23056,6 +23682,96 @@ Each reachable component is rendered once; `$ref` values name the headings below
     "summary"
   ],
   "title": "TimelineItem",
+  "type": "object"
+}
+```
+
+### #/components/schemas/TimelineNight
+
+```json
+{
+  "properties": {
+    "day": {
+      "format": "date",
+      "title": "Day",
+      "type": "string"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Limitations",
+      "type": "array"
+    },
+    "prior_activity_day_training_minutes": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Prior Activity Day Training Minutes"
+    },
+    "signals": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Signals",
+      "type": "array"
+    },
+    "sleep_minutes": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Sleep Minutes"
+    },
+    "status": {
+      "enum": [
+        "WATCH",
+        "WARNING",
+        "NO_ALERT",
+        "INSUFFICIENT_DATA"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "stream": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Stream"
+    },
+    "values": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "title": "Values",
+      "type": "object"
+    }
+  },
+  "required": [
+    "day",
+    "status",
+    "signals",
+    "stream",
+    "limitations",
+    "values",
+    "sleep_minutes",
+    "prior_activity_day_training_minutes"
+  ],
+  "title": "TimelineNight",
   "type": "object"
 }
 ```

@@ -23,6 +23,7 @@ description: Retrieve Vitalis facts, use bounded deterministic coaching tools, c
 
 | 任务 | 最少相关读取 |
 | --- | --- |
+| 最近身体怎么样、恢复波动、承接此话题追问上上周 | 优先调用一次 `vitalis_investigate`（默认今天），按下节核对整段变化。无插件时用 `query recovery-review`。 |
 | 昨晚睡得怎样、晨报说了什么 | `report morning --day YYYY-MM-DD --view`；只有要核对时序或缺项时才补睡眠记录。 |
 | 当前适合怎样练 | `report daily --view` 读已保存建议；必要时 `--state` 或 `status` 核对新鲜度和覆盖。 |
 | 今天完成情况、日报明细 | `report daily --day YYYY-MM-DD --view`；解释来源或目标再读取同日期完整日报。 |
@@ -39,6 +40,14 @@ description: Retrieve Vitalis facts, use bounded deterministic coaching tools, c
 `status` 查同步覆盖，`job ID` 查任务；`report` 支持 daily/morning/evening/weekly/monthly/weekly-briefing/monthly-briefing。`--view` 是公开 blocks，`--state` 是新鲜度、last-good、任务与下一步，两者互斥。`query` 只用客户端白名单，按需组合 `trends`、`training-responses` 等相关读取。查询不会启动同步或分析。`status=error`、401/403、网络故障和 `status=snapshot_missing` 分别处理；后者仅表示指定日期无报告，不能自动改日期或编造结果。
 
 默认“最近”取近 28 天；跑步比较前 28 天。日期按用户本地语境，部署默认 `Asia/Shanghai`，API 或用户给出不同口径时保留差异，只有实质歧义才澄清。本月至今取本地月初至截止日，用下节区间统计；需要场次时读 `/workouts` 并沿 `next_offset` 分页，保留 `coverage.truncated` 的截断提示。读完分页也不能据此证明同步覆盖完整。默认 monthly 是上一完整月，rolling 是近 28 日，不是完整月报；产品目标指标不是训练月统计。
+
+## 近期身体状态
+
+用户没提生病也先看近 28 个 sleep_day 的 `episodes` 和 `timeline`，不要只比周均值。列名见 columns，睡眠 HRV 为 ms，睡眠静息心率为 bpm，皮温偏差为 ℃，与核心体温不同。看触发前、期间及之后的可比夜晚，逐项说明哪些变化仍在、哪些已回落。仅比较同一 stream，按用户所问的日期筛选，沿用同一快照回答追问。必要时再读对应周报、具体训练或已确认的反馈。只问昨夜单项或指定报告走原入口。
+
+WATCH 为单晚提示，WARNING 为连续两晚判断，日期是触发日。首末触发日不等于患病起止日。NO_ALERT 只表示未触发，INSUFFICIENT_DATA 不作判断。先核对覆盖、同晚多项变化、睡眠和前一 activity_day 训练分钟，缺训练不代表休息。reviewers 的日期与检查方向用于选择证据，不能直接当结论；独立检查反例和测量缺口。用户的病因猜测不作为已确诊或已记录事实，不凭穿戴指标判断感染、发烧或康复，不替代已保存训练决定。
+
+插件已补查一次明细时不要重复拉取。无插件时可用 `query recovery-review --day D --start A --end B` 补查同一截止日内最多 7 晚，核对 analysis_run_id。仅 current 可说明最新状态。run_changed 不拼接，复核超时仍用已取到的事实。回顾缺失或网络失败时，补查一次对应报告和必要的局部逐日读数，说明缺口，不因一次失败就断言平稳或无数据。追问不自动重算或写入。
 
 ## 按 MCP 能力查询已保存数据
 

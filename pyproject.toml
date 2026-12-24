@@ -78,6 +78,9 @@ only-include = [
     "tools/extract_zepp_sport_catalog.py",
     "tools/validate_running_performance.py",
     "tools/run_hermes.py",
+    "deploy/hermes/SOUL.md",
+    "deploy/hermes/vitalis_review/plugin.yaml",
+    "deploy/hermes/vitalis_review/__init__.py",
     "THIRD_PARTY_NOTICES.md",
     "THIRD_PARTY_NOTICES.en.md",
 ]

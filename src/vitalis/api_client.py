@@ -35,6 +35,7 @@ REPORT_KINDS = (
 READ_OPERATIONS = {
     "profile": "intelligence/profile",
     "running": "intelligence/running",
+    "recovery-review": "intelligence/recovery-review",
     "trends": "intelligence/trends",
     "events": "intelligence/events",
     "explain": "intelligence/explain",
@@ -673,6 +674,7 @@ def run(args: argparse.Namespace):
         allowed = {
             "profile": set(), "training-preferences": set(),
             "running": {"day", "include_research"},
+            "recovery-review": {"day", "start", "end"},
             "trends": {"day"}, "explain": {"day"}, "context": {"day"},
             "training-responses": {"day"}, "personal-model": {"day"},
             "personal-associations": {"day"},

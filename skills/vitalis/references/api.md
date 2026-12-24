@@ -10262,6 +10262,13 @@ Each reachable component is rendered once; `$ref` values name the headings below
     "sustained": {
       "title": "Sustained",
       "type": "boolean"
+    },
+    "week_parts": {
+      "items": {
+        "$ref": "#/components/schemas/EpisodeWeek"
+      },
+      "title": "Week Parts",
+      "type": "array"
     }
   },
   "required": [
@@ -10269,9 +10276,74 @@ Each reachable component is rendered once; `$ref` values name the headings below
     "last_signal",
     "flagged_days",
     "signals",
-    "sustained"
+    "sustained",
+    "week_parts"
   ],
   "title": "Episode",
+  "type": "object"
+}
+```
+
+### #/components/schemas/EpisodeWeek
+
+```json
+{
+  "description": "Only the matched part of a Monday-to-Sunday week, never the whole week.",
+  "properties": {
+    "end": {
+      "format": "date",
+      "title": "End",
+      "type": "string"
+    },
+    "sleep_coverage": {
+      "title": "Sleep Coverage",
+      "type": "number"
+    },
+    "sleep_days": {
+      "title": "Sleep Days",
+      "type": "integer"
+    },
+    "sleep_minutes_range": {
+      "anyOf": [
+        {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Sleep Minutes Range"
+    },
+    "start": {
+      "format": "date",
+      "title": "Start",
+      "type": "string"
+    },
+    "week_start": {
+      "format": "date",
+      "title": "Week Start",
+      "type": "string"
+    }
+  },
+  "required": [
+    "week_start",
+    "start",
+    "end",
+    "sleep_days",
+    "sleep_coverage",
+    "sleep_minutes_range"
+  ],
+  "title": "EpisodeWeek",
   "type": "object"
 }
 ```
@@ -12132,6 +12204,17 @@ Each reachable component is rendered once; `$ref` values name the headings below
       "title": "Day",
       "type": "string"
     },
+    "device_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Device Id"
+    },
     "fetched_at": {
       "anyOf": [
         {
@@ -12189,6 +12272,7 @@ Each reachable component is rendered once; `$ref` values name the headings below
     "value",
     "source",
     "source_scope",
+    "device_id",
     "source_field",
     "observed_at",
     "fetched_at",

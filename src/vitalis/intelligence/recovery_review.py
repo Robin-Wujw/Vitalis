@@ -3,6 +3,7 @@
 from collections import defaultdict
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from itertools import groupby
 from math import isfinite
 from typing import Literal
 
@@ -59,6 +60,7 @@ class Minutes(BaseModel):
     unit: Literal["min"] = "min"
     source: str
     source_scope: str
+    device_id: str | None
     source_field: str
     observed_at: date
     fetched_at: datetime | None
@@ -85,6 +87,16 @@ class TimelineNight(NightSummary):
     prior_activity_day_training_minutes: float | None
 
 
+class EpisodeWeek(BaseModel):
+    """Only the matched part of a Monday-to-Sunday week, never the whole week."""
+    week_start: date
+    start: date
+    end: date
+    sleep_days: int
+    sleep_coverage: float
+    sleep_minutes_range: tuple[float, float] | None
+
+
 class Episode(BaseModel):
     # First and last trigger, not onset and resolution of an illness.
     start: date
@@ -92,6 +104,7 @@ class Episode(BaseModel):
     flagged_days: int
     signals: list[str]
     sustained: bool
+    week_parts: list[EpisodeWeek]
 
 
 class ReviewSummary(BaseModel):
@@ -184,8 +197,12 @@ def _minutes(point: SeriesPoint | None, basis: str) -> Minutes | None:
     if point is None or point.unit != "min" or not 0 < point.value <= 1440:
         return None
     return Minutes(day=point.day, date_basis=basis, value=point.value, source=point.source,
-                   source_scope=point.source_scope, source_field=point.source_field,
+                   source_scope=point.source_scope, device_id=point.device_id, source_field=point.source_field,
                    observed_at=point.day, fetched_at=point.fetched_at, qualification=point.qualification)
+
+
+def _can_test(items: dict, *, watch: bool) -> bool:
+    return sum(body_signal_evaluable(k, v, watch=watch) for k, v in items.items()) >= 2
 
 
 def _night(raw, day, rows, limitations, sleep, training, streams) -> Night:
@@ -203,11 +220,8 @@ def _night(raw, day, rows, limitations, sleep, training, streams) -> Night:
                   for m, p in points.items()}
         result = body_signal_warning(replace(raw, day=day, series=series))
         signals = [item["fact"] for item in result["evidence"]]
-        def can_test(items, watch):
-            return sum(body_signal_evaluable(k, v, watch=watch) for k, v in items.items()) >= 2
-
-        one = can_test(result["nightly"], True)
-        two = can_test(result["inputs"], False)
+        one = _can_test(result["nightly"], watch=True)
+        two = _can_test(result["inputs"], watch=False)
         use_pair = result["warning"] or (not one and two)
         for metric, p in points.items():
             name = _FIELDS[metric][0]
@@ -241,22 +255,31 @@ def _night(raw, day, rows, limitations, sleep, training, streams) -> Night:
                  limitations=sorted(limitations))
 
 
+def _week_part(monday: date, nights: list[Night]) -> EpisodeWeek:
+    sleep = [n.sleep for n in nights if n.sleep is not None]
+    streams = {(s.source, s.source_scope, s.device_id, s.qualification) for s in sleep}
+    minutes = [s.value for s in sleep]
+    return EpisodeWeek(
+        week_start=monday, start=nights[0].day, end=nights[-1].day, sleep_days=len(sleep),
+        sleep_coverage=round(len(sleep) / len(nights), 4),
+        sleep_minutes_range=(min(minutes), max(minutes)) if len(streams) == 1 else None,
+    )
+
+
 def _episodes(nights: list[Night]) -> list[Episode]:
+    # Every date has a row, including absent nights, so gaps break a run.
     episodes = []
-    previous = None
-    for night in nights:
-        if not night.signals:
-            previous = None
+    for stream, rows in groupby(nights, key=lambda n: n.stream if n.signals else None):
+        if stream is None:
             continue
-        if previous != night.stream:
-            episodes.append(Episode(start=night.day, last_signal=night.day, flagged_days=0,
-                                    signals=[], sustained=False))
-        event = episodes[-1]
-        event.last_signal = night.day
-        event.flagged_days += 1
-        event.signals = sorted(set(event.signals).union(night.signals))
-        event.sustained |= night.status == "WARNING"
-        previous = night.stream
+        segment = list(rows)
+        weeks = groupby(segment, key=lambda n: n.day - n.day.weekday() * _DAY)
+        episodes.append(Episode(
+            start=segment[0].day, last_signal=segment[-1].day, flagged_days=len(segment),
+            signals=sorted({signal for n in segment for signal in n.signals}),
+            sustained=any(n.status == "WARNING" for n in segment),
+            week_parts=[_week_part(monday, list(part)) for monday, part in weeks],
+        ))
     return episodes
 
 

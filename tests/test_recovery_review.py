@@ -29,6 +29,25 @@ def review(raw):
     return build_recovery_review(report_source_view(raw), "review-run")
 
 
+def test_calendar_followup_never_borrows_next_mondays_shorter_sleep():
+    raw = series((10, 9, 8, 7))
+    for offset, minutes in ((10, 442), (9, 434), (8, 426), (7, 418)):
+        raw.sleep_by_day[ago(offset)]["sleep_duration"] = minutes
+    event, = review(raw).episodes
+    first, second = event.week_parts
+    assert first.week_start == ago(14)
+    assert (first.start, first.end) == (ago(10), ago(8))
+    assert first.sleep_days == 3 and first.sleep_coverage == 1
+    assert first.sleep_minutes_range == (426, 442)
+    assert (second.start, second.end) == (ago(7), ago(7))
+    assert second.sleep_minutes_range == (418, 418)
+    del raw.sleep_by_day[ago(9)]
+    first = review(raw).episodes[0].week_parts[0]
+    assert first.sleep_days == 2 and first.sleep_coverage == pytest.approx(2 / 3, abs=.0001)
+    raw.sleep_by_day[ago(8)]["device_id"] = "another"
+    assert review(raw).episodes[0].week_parts[0].sleep_minutes_range is None
+
+
 def test_first_pass_finds_past_cross_week_change_even_with_an_unremarkable_latest_night():
     raw = series()
     trace = analyze_with_trace(AnalysisDataset(raw), AnalysisRequest(

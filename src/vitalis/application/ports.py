@@ -411,6 +411,16 @@ class SourceAccountRepository(Protocol):
 
     def get_token(self, user_id: str, source: str = "zepp") -> Any: ...
 
+    def exchange_device_invite(
+        self, invite_id: str, device_id: str, *, now: datetime, expires_at: datetime
+    ) -> bool: ...
+
+    def revoke_device_sessions(
+        self, *, now: datetime, user_id: str | None = None, device_id: str | None = None
+    ) -> None: ...
+
+    def credential_validity(self, account_id: str) -> tuple[bool, datetime | None]: ...
+
     def save_oauth_state(
         self, state: str, user_id: str, source: str = "zepp", *,
         expires_at: datetime | None = None, sync_days: int = 180
@@ -428,6 +438,7 @@ class SourceAccountRepository(Protocol):
         rate_limit_attempts: int = 12,
         rate_window_seconds: int = 60,
         now: datetime | None = None,
+        reconnect_days: int | None = None,
     ) -> str | None: ...
 
     def pairing_claim(self, pairing_id: str, processing_token: str) -> PairingClaim | None: ...

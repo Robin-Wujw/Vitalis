@@ -320,11 +320,13 @@ def test_pairing_never_recommends_resetting_password_on_provider_timeout(client)
     assert "重置密码" not in response.json()["message"]
 
 
-def test_old_scan_entry_offers_web_login_for_the_same_session(client):
+def test_scan_entry_opens_first_party_login_without_plugin_instructions(client):
     pairing = pair(client, "existing-scan-entry")
     page = client.get(pairing["scan_url"])
-    assert page.status_code == 200 and pairing["login_url"] in page.text
-    assert page.text.index(pairing["login_url"]) < page.text.index("extension.zip")
+    assert page.status_code == 200 and 'id="login-form"' in page.text
+    assert "extension.zip" not in page.text and "扩展" not in page.text
+    assert "Zepp App" not in page.text
+    assert page.headers["cache-control"].startswith("no-store")
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="requires Node.js for the inline browser client")

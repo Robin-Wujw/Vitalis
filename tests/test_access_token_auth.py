@@ -182,7 +182,8 @@ def test_pairing_scan_code_is_read_only_short_lived_capability(client, issue_tok
         assert db.query(ZeppPairingSession).filter_by(user_id="auth-code-owner").count() == 1
     scan = client.get(scan_url)
     assert scan.status_code == 200
-    assert code in scan.text
+    assert scan.url.params["code"] == code
+    assert 'id="login-form"' in scan.text and "extension.zip" not in scan.text
     assert "'X-User-Id'" not in scan.text
     assert client.get(f"/api/connect/zepp/pair/{code}").json()["status"] == "waiting"
     assert client.get(

@@ -41,6 +41,8 @@ vitalis doctor
 
 ## Zepp 网页登录与重新登录
 
+- 固定入口是服务源地址下的 `/zepp`。按[管理员指引](zepp.md#管理员如何发起连接)签发设备邀请。反向代理必须同时放行 `/zepp` 和 `/api/connect/zepp/`，保持原始 Host 和真实协议。邀请只在确认时消费，页面移除片段后可收藏。普通登录和 PushPlus 重连链接不授予长期设备访问。
+- 邀请最长 10 分钟，认领后当前浏览器访问 30 天。检查是否允许本站 Cookie、是否换了浏览器或使用了隐私窗口。手机丢失时用 `manage` 调用 `POST /api/connect/zepp/device-revocations` 使所有设备和未用邀请失效，之后仅在可信设备重新认领。
 - 生产登录页要求 `VITALIS_PUBLIC_URL` 为浏览器可达的源地址，无路径。公网用 HTTPS。私有 IP 的 HTTP 仅用于受控加密网络。反向代理保留真实协议，禁止记录配对路径和查询参数。生产提交必须同源。
 - 管理令牌只发往 `VITALIS_API_BASE_URL`。在服务器用回环管理连接时可把登录交给另一受信源。远程管理用 HTTPS 且须与登录源一致。二维码只认显式配置的非本机地址，普通链接由 `ZEPP_PAIRING_TTL_MINUTES` 控制，默认 10 分钟。
 - 最近一次同步为 `needs_reauth` 时，worker 每小时尝试用已有登录令牌续期。超时、限流或临时服务故障保留连接等待重试。缺令牌或明确要求重登时，已配置公开地址与 PushPlus 的服务每天最多发一次 24 小时重连链接，并记录 `credential_expired`。自然失效后的续期[仍待实测](plan/zepp-web-login.md)。

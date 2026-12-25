@@ -15,6 +15,9 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from .connection_progress import INITIAL_SYNC_DAYS, MAX_SYNC_DAYS, connection_progress, iso_utc, utc
+from .zepp_devices import (
+    DEVICE_LIFETIME, DEVICE_PREFIX, INVITE_PREFIX, connection_state, session_key, sync_summary,
+)
 from .ports import (
     BrowserLinkClaim,
     CredentialInput,
@@ -377,7 +380,75 @@ class ConnectionService:
             "login_path": f"/api/connect/zepp/pair/{pairing_id}/login",
         }
 
+    def create_device_invite(self, user_id: str) -> dict:
+        """Only an authenticated manager can designate a device for this user."""
+        secret = secrets.token_urlsafe(32)
+        expires = self._now() + timedelta(minutes=min(self.pairing_ttl_minutes, 10))
+        with self._unit_of_work_factory() as work:
+            repo = work.repository
+            if repo.claim_source_account(user_id, self.source).status == "revoked":
+                raise ConnectionOperationError("连接已撤销", kind="conflict")
+            repo.create_pairing_session(session_key(INVITE_PREFIX, secret), user_id, expires, INITIAL_SYNC_DAYS)
+            work.commit()
+        return {"invite_url": f"/zepp#invite={secret}", "expires_at": iso_utc(expires)}
+
+    @staticmethod
+    def _device_row(repo: SourceAccountRepository, secret: str, now: datetime):
+        key = session_key(DEVICE_PREFIX, secret)
+        row = repo.pairing_session(key) if key else None
+        if row is None or row.status == "revoked" or utc(row.expires_at) <= utc(now):
+            return None
+        return row
+
+    def claim_device(self, invitation: str, current_device: str = "") -> str:
+        key = session_key(INVITE_PREFIX, invitation)
+        secret = secrets.token_urlsafe(32)
+        now = self._now()
+        with self._unit_of_work_factory() as work:
+            repo = work.repository
+            if self._device_row(repo, current_device, now) is not None:
+                raise ConnectionOperationError("先移除此设备上的原有连接", kind="conflict")
+            if not key or not repo.exchange_device_invite(
+                key, session_key(DEVICE_PREFIX, secret), now=now, expires_at=now + DEVICE_LIFETIME,
+            ):
+                raise ConnectionOperationError("认领链接无效或已使用", kind="expired")
+            work.commit()
+        return secret
+
+    def forget_device(self, secret: str) -> None:
+        key = session_key(DEVICE_PREFIX, secret)
+        if key:
+            with self._unit_of_work_factory() as work:
+                work.repository.revoke_device_sessions(device_id=key, now=self._now())
+                work.commit()
+
+    def revoke_devices(self, user_id: str) -> None:
+        with self._unit_of_work_factory() as work:
+            work.repository.revoke_device_sessions(user_id=user_id, now=self._now())
+            work.commit()
+
+    def device_status(self, secret: str) -> dict:
+        now = self._now()
+        with self._unit_of_work_factory() as work:
+            repo = work.repository
+            row = self._device_row(repo, secret, now)
+            if row is None:
+                raise ConnectionOperationError("请重新认领", kind="revoked")
+            state, attempt = connection_state(repo, row.user_id, now)
+            if state == "revoked":
+                raise ConnectionOperationError("请重新认领", kind="revoked")
+            if (row.status == "processing" and row.processing_started_at is not None
+                    and utc(row.processing_started_at) + timedelta(seconds=self.pairing_processing_lease_seconds)
+                    > utc(now)):
+                state = "processing"
+            sync = sync_summary(repo, row.user_id, attempt)
+            if sync:
+                sync["finished_at"] = iso_utc(attempt.finished_at)
+            return {"state": state, "sync": sync, "expires_at": iso_utc(row.expires_at)}
+
     def pairing_status(self, pairing_id: str, user_id: str | None = None) -> PairingStatus:
+        if ":" in pairing_id:
+            raise ConnectionOperationError("配对会话不存在", kind="not_found")
         with self._unit_of_work_factory() as unit_of_work:
             row = unit_of_work.repository.pairing_session(pairing_id)
             if row is None or (user_id is not None and row.user_id != user_id):
@@ -401,13 +472,7 @@ class ConnectionService:
                     row.sync_attempt_id, user_id=row.user_id
                 )
                 attempt_status = getattr(attempt, "status", None) if attempt else None
-                if attempt is not None:
-                    counts = unit_of_work.repository.sync_chunk_counts(attempt.id, user_id=row.user_id)
-                    sync = {
-                        "status": attempt_status, "total": sum(counts.values()) or None,
-                        "completed": counts.get("succeeded", 0) + counts.get("unavailable", 0),
-                        "next_retry_at": iso_utc(attempt.next_retry_at),
-                    }
+                sync = sync_summary(unit_of_work.repository, row.user_id, attempt)
             return PairingStatus(
                 user_id=row.user_id,
                 status=status,
@@ -424,19 +489,30 @@ class ConnectionService:
             )
 
     def claim_pairing(self, pairing_id: str) -> PairingClaim:
+        if ":" in pairing_id:
+            raise ConnectionOperationError("配对会话不存在", kind="not_found")
+        return self._claim_login(pairing_id)
+
+    def _claim_login(self, pairing_id: str, *, device: bool = False) -> PairingClaim:
         with self._unit_of_work_factory() as unit_of_work:
             repository = unit_of_work.repository
             row = repository.pairing_session(pairing_id)
+            now = self._now()
+            if device and (row is None or row.status == "revoked" or utc(row.expires_at) <= utc(now)):
+                raise ConnectionOperationError("请重新认领", kind="revoked")
             if row is None:
                 raise ConnectionOperationError("配对会话不存在", kind="not_found")
-            if row.expires_at <= utc(self._now()).replace(tzinfo=None):
+            if row.expires_at <= utc(now).replace(tzinfo=None):
                 raise ConnectionOperationError("配对码已过期", kind="expired")
+            options = {}
+            if device:
+                options["reconnect_days"] = self._resume_days(repository, row.user_id, now, now)
             token = repository.claim_pairing_session(
                 pairing_id,
                 self.pairing_processing_lease_seconds,
                 rate_limit_attempts=self.pairing_rate_limit_attempts,
                 rate_window_seconds=self.pairing_rate_limit_window_seconds,
-                now=self._now(),
+                now=now, **options,
             )
             if token is None:
                 retry_after = repository.pairing_retry_after(
@@ -455,6 +531,12 @@ class ConnectionService:
             claim = repository.pairing_claim(pairing_id, token)
             if claim is None:
                 raise PairingBusy("配对声明已失效，请重试", kind="busy")
+            if device:
+                # Re-check under the acquired lease. A successful renewal or a
+                # parallel login means there is no reason to send a password.
+                state, _ = connection_state(repository, claim.user_id, now)
+                if state not in {"not_connected", "needs_reauth"}:
+                    raise ConnectionOperationError("连接状态已变化", kind="conflict")
             unit_of_work.commit()
             return claim
 
@@ -464,6 +546,16 @@ class ConnectionService:
                 claim.pairing_id, claim.processing_token, message, now=self._now()
             )
             unit_of_work.commit()
+
+    def device_login(self, secret: str, account: str, password: str, *,
+                     country_code: str, login_provider: Any) -> None:
+        key = session_key(DEVICE_PREFIX, secret)
+        if not key:
+            raise ConnectionOperationError("请重新认领", kind="revoked")
+        self._complete_password_login(
+            self._claim_login(key, device=True), account, password,
+            country_code=country_code, login_provider=login_provider,
+        )
 
     def submit_password_login(
         self,
@@ -481,7 +573,15 @@ class ConnectionService:
         save, where the original source-account claim fences concurrent revoke,
         rebind, and worker activity.
         """
-        claim = self.claim_pairing(pairing_id)
+        return self._complete_password_login(
+            self.claim_pairing(pairing_id), account, password,
+            country_code=country_code, login_provider=login_provider,
+        )
+
+    def _complete_password_login(
+        self, claim: PairingClaim, account: str, password: str, *,
+        country_code: str, login_provider: Any,
+    ) -> dict:
         provider = login_provider or self.provider
         try:
             login = getattr(provider, "login", None)
@@ -532,7 +632,8 @@ class ConnectionService:
                     claim.user_id,
                     days=claim.sync_days,
                     trigger="pairing_initial",
-                    trigger_ref=claim.pairing_id,
+                    trigger_ref=(f"device-{secrets.token_hex(16)}"
+                                 if claim.pairing_id.startswith(DEVICE_PREFIX) else claim.pairing_id),
                 )
                 attempt_id = self._attempt_id(attempt)
                 if not repository.finish_pairing_session(

@@ -5656,7 +5656,51 @@ class HealthRepository:
         self.db.flush()
         return (row[0], row[1]) if row is not None else None
 
-    # ---- Zepp 浏览器扩展配对 ----
+    # ---- Zepp pairing and device-bound sessions ----
+
+    def credential_validity(self, account_id: str) -> tuple[bool, datetime | None]:
+        """Read only credential presence and expiry, never the vendor secrets."""
+        row = self.db.execute(select(orm.AuthToken.expires_at).where(
+            orm.AuthToken.source_account_id == account_id,
+        )).first()
+        return (True, row.expires_at) if row is not None else (False, None)
+
+    def exchange_device_invite(
+        self, invite_id: str, device_id: str, *, now: datetime, expires_at: datetime
+    ) -> bool:
+        """Replace an unused invite with a distinct session in one conditional write."""
+        session = orm.ZeppPairingSession
+        current = _naive_utc(now)
+        result = self.db.execute(
+            update(session).where(
+                session.id == invite_id, session.status == "waiting",
+                session.expires_at > current, session.consumed_at.is_(None),
+                exists().where(orm.User.id == session.user_id),
+                ~exists().where(
+                    orm.SourceAccount.user_id == session.user_id,
+                    orm.SourceAccount.source == "zepp",
+                    orm.SourceAccount.status == "revoked",
+                ),
+            ).values(
+                id=device_id, created_at=current, expires_at=_naive_utc(expires_at),
+            ).execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
+
+    def revoke_device_sessions(
+        self, *, now: datetime, user_id: str | None = None, device_id: str | None = None
+    ) -> None:
+        session = orm.ZeppPairingSession
+        if (user_id is None) == (device_id is None):
+            raise ValueError("select one device or one owner")
+        target = session.id == device_id if device_id is not None else session.user_id == user_id
+        self.db.execute(update(session).where(
+            target, or_(session.id.startswith("device:"), session.id.startswith("invite:")),
+            session.status != "revoked",
+        ).values(
+            status="revoked", consumed_at=_naive_utc(now), processing_token=None,
+            processing_started_at=None, message="设备访问已移除",
+        ))
 
     def create_pairing_session(self, pairing_id: str, user_id: str, expires_at: datetime, sync_days: int = 180) -> orm.ZeppPairingSession:
         # Pairing creation is only reached after API authentication; the
@@ -5679,7 +5723,10 @@ class HealthRepository:
         self, pairing_id: str, processing_lease_seconds: int = 120,
         *, rate_limit_attempts: int = 12, rate_window_seconds: int = 60,
         now: datetime | None = None,
+        reconnect_days: int | None = None,
     ) -> str | None:
+        if reconnect_days is not None and not pairing_id.startswith("device:"):
+            raise ValueError("only a trusted device can reopen a login")
         owner_id = self.db.execute(select(orm.ZeppPairingSession.user_id).where(
             orm.ZeppPairingSession.id == pairing_id,
         )).scalar_one_or_none()
@@ -5702,7 +5749,10 @@ class HealthRepository:
                 orm.ZeppPairingSession.id == pairing_id,
                 orm.ZeppPairingSession.user_id == owner_id,
                 or_(
-                    orm.ZeppPairingSession.status.in_(("waiting", "failed")),
+                    orm.ZeppPairingSession.status.in_(
+                        ("waiting", "failed", "connected") if reconnect_days is not None
+                        else ("waiting", "failed")
+                    ),
                     (
                         (orm.ZeppPairingSession.status == "processing")
                         & (orm.ZeppPairingSession.processing_started_at <= reclaim_before)
@@ -5714,6 +5764,7 @@ class HealthRepository:
                 status="processing", message="正在验证 Zepp 凭据",
                 processing_started_at=now,
                 processing_token=claim_token,
+                **({"sync_days": reconnect_days} if reconnect_days is not None else {}),
                 processing_epoch=orm.ZeppPairingSession.processing_epoch + 1,
                 rate_window_started_at=case(
                     (window_expired, now),

@@ -2,7 +2,7 @@
 
 [项目首页](../README.md) · [合成日报](examples/reports/daily.md) · [未完成事项](plan/README.md)
 
-第一次使用，从[本地演示](quickstart.md)开始。已有服务时，可直接[连接手表账号](zepp.md#网页登录主入口)、[查看报告](reports.md#报告周期)或[排查漏发](operations.md#投递目标与告警)。
+第一次使用，从[本地演示](quickstart.md)开始。已有服务时，可直接[连接 Zepp 账号](zepp.md#网页登录主入口)、[查看报告](reports.md#报告周期)或[排查漏发](operations.md#投递目标与告警)。
 
 ## 主题归属
 
@@ -11,10 +11,9 @@
 | 我想做什么 | 去哪里 |
 | --- | --- |
 | 在本机生成并导出第一份报告 | [快速开始](quickstart.md) |
-| 用电脑或手机连接账号，查看同步进度 | [Zepp 连接](zepp.md) |
+| 在手机上认领设备、查看同步进度或重连原账号 | [Zepp 连接](zepp.md) |
 | 理解晨报、日报、晚报、周报和月报 | [阅读报告](reports.md) |
 | 用令牌调用 API，接入 Skill、Hermes 和 Telegram | [客户端与对话](agents.md) |
-| 使用备用浏览器扩展 | [扩展配对](../clients/browser_extension/README.md) |
 
 ### 部署与运维
 

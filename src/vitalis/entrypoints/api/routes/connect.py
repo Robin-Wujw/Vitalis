@@ -99,17 +99,9 @@ def zepp_authorize(
 
 
 @router.get("/zepp/scan", response_class=HTMLResponse, summary="显示现有 Zepp 配对会话")
-def zepp_scan_page(request: Request, code: str = Query(..., min_length=1)) -> str:
-    """Render a previously created pairing code without creating state."""
-    try:
-        status = get_connection_service().pairing_status(code)
-    except ConnectionOperationError as exc:
-        raise HTTPException(
-            status_code=exc.http_status,
-            detail="配对会话不存在或已过期",
-        ) from exc
-    pairing = {"pairing_code": code, "expires_at": iso_utc(status.expires_at), "sync_days": status.sync_days}
-    return _cloud_pairing_html(status.user_id, _public_base_url(request), pairing)
+def zepp_scan_page(request: Request, code: str = Query(..., min_length=1)) -> Response:
+    """Use the same first-party page as a direct sign-in link."""
+    return zepp_login_page(request, code)
 
 
 @router.post("/zepp/scan", response_class=HTMLResponse, summary="创建模拟扫码页")
@@ -181,82 +173,6 @@ def _mock_authorize_html(agree_url: str) -> str:
   <a class="btn" href=""" + agree_url + """>同意并授权</a>
   <div class="tip">※ 本地 mock 演示页，仅用于体验扫码授权流程</div>
 </div>
-</body>
-</html>"""
-
-
-def _cloud_pairing_html(user: str, cloud_base: str, pairing: dict) -> str:
-    """Real mode: official-page login completed by the browser extension."""
-    user_esc = html_mod.escape(user)
-    cloud_esc = html_mod.escape(cloud_base)
-    pairing_code = html_mod.escape(pairing["pairing_code"])
-    expires_at = html_mod.escape(pairing["expires_at"])
-    return f"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>Vitalis · 连接 Zepp 云端</title>
-<meta name="referrer" content="no-referrer"/>
-<style>
-  * {{ box-sizing: border-box; }}
-  body {{ font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-         margin: 0; background: #f5f7f8; min-height: 100vh; color: #172026; }}
-  main {{ width: min(680px, calc(100% - 32px)); margin: 0 auto; padding: 56px 0; }}
-  header {{ border-bottom: 1px solid #d9e0e3; padding-bottom: 24px; }}
-  .brand {{ color: #16745b; font-weight: 700; font-size: 14px; }}
-  h1 {{ font-size: 28px; margin: 8px 0 8px; letter-spacing: 0; }}
-  .lead {{ margin: 0; color: #5d6a70; line-height: 1.6; }}
-  section {{ padding: 26px 0; border-bottom: 1px solid #d9e0e3; }}
-  h2 {{ font-size: 16px; margin: 0 0 14px; }}
-  ol {{ margin: 0; padding-left: 22px; color: #344248; line-height: 1.9; font-size: 14px; }}
-  .pair {{ display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: stretch; }}
-  code {{ min-width: 0; overflow-wrap: anywhere; padding: 13px; background: #fff; border: 1px solid #cbd5d9;
-          border-radius: 6px; color: #172026; font-size: 14px; }}
-  button, .download {{ border: 0; border-radius: 6px; background: #16745b; color: #fff; padding: 0 16px;
-                       font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }}
-  .download {{ min-height: 42px; margin-bottom: 14px; }}
-  .status {{ margin-top: 14px; min-height: 24px; color: #8a5a12; font-size: 14px; }}
-  .status.ok {{ color: #16745b; }}
-  .meta {{ color: #718087; font-size: 12px; margin-top: 10px; }}
-  a {{ color: #12634e; }}
-  @media (max-width: 520px) {{ main {{ padding: 28px 0; }} .pair {{ grid-template-columns: 1fr; }} button {{ min-height: 42px; }} }}
-</style>
-</head>
-<body>
-<main>
-  <header><div class="brand">VITALIS CLOUD</div><h1>连接 Zepp 健康数据</h1>
-    <p class="lead">直接在 Vitalis 连接，或使用下方浏览器扩展。两种方式共用这一次连接机会。</p></header>
-  <section><h2>使用手机号或邮箱</h2>
-    <a class="download" href="/api/connect/zepp/login?code={pairing_code}">打开 Vitalis 连接页</a>
-    <div class="meta">无需安装扩展。密码经你的 Vitalis 服务转交 Zepp 验证，不保存密码。</div>
-  </section>
-  <section><h2>备用方式 · 安装登录扩展</h2>
-    <a class="download" href="/api/connect/zepp/extension.zip">下载 Vitalis Zepp 登录扩展</a>
-    <ol><li>解压后在 Chrome/Edge 扩展管理页选择“加载已解压的扩展程序”。</li>
-      <li>打开扩展，填入下方 Vitalis 地址和一次性配对码。</li>
-      <li>点击“登录并自动连接”，在打开的 Zepp 官方页面完成手机号或账号登录。</li>
-      <li>登录成功后无需返回操作；扩展会自动连接、续期并在断联时提示。</li></ol>
-    <div class="meta">使用扩展时，账号密码和验证码只提交给 Zepp 登录页面。</div>
-  </section>
-  <section><h2>本次配对</h2>
-    <div class="meta">Vitalis 地址</div><div class="pair"><code id="base">{cloud_esc}</code><button onclick="copyText('base')">复制</button></div>
-    <div class="meta">一次性配对码</div><div class="pair"><code id="code">{pairing_code}</code><button onclick="copyText('code')">复制</button></div>
-    <div class="meta">用户 {user_esc} · {expires_at} 前有效</div><div id="status" class="status">等待浏览器扩展连接…</div>
-  </section>
-</main>
-<script>
-function copyText(id){{navigator.clipboard.writeText(document.getElementById(id).textContent)}}
-async function poll(){{
-  try {{
-    const r=await fetch('/api/connect/zepp/pair/{pairing_code}');
-    const d=await r.json(); const el=document.getElementById('status');
-    el.textContent=d.message||'等待浏览器扩展连接…';
-    if(d.status==='connected'){{el.className='status ok';return}}
-    if(d.status==='expired'){{return}}
-  }} catch(e) {{}}
-  setTimeout(poll,2000);
-}}
-setTimeout(poll,1000);
-</script>
 </body>
 </html>"""
 

@@ -1051,7 +1051,7 @@ class OAuthState(Base):
 
 
 class ZeppPairingSession(Base):
-    """Short-lived one-time channel between a user's browser and Vitalis cloud."""
+    """One-time pairings and scoped device sessions share expiry, revocation and login leases."""
 
     __tablename__ = "zepp_pairing_sessions"
 

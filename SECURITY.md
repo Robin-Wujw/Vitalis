@@ -11,7 +11,8 @@ Vitalis 处理个人健康记录与第三方登录凭据，处于预发布阶段
 ## 保存凭据
 
 - 真实连接需要有效的 `VITALIS_TOKEN_ENCRYPTION_KEY`，密钥与数据库分开保管。限制数据库、SQLite 附属文件、备份、`.env` 和投递记录的访问权限。
-- [Zepp 网页登录](docs/zepp.md#网页登录主入口)在本次请求内将密码经自己的 Vitalis 服务转交 Zepp 验证。密码不得写入存储、日志、URL、响应或模型上下文。仅加密保存 `app_token` 和 `login_token`。备用扩展只在 Zepp 页面输入登录信息。
+- [Zepp 网页登录](docs/zepp.md#网页登录主入口)在本次请求内将密码经自己的 Vitalis 服务转交 Zepp 验证。密码不得写入存储、日志、URL、响应或模型上下文。仅加密保存 `app_token` 和 `login_token`。
+- 设备邀请与浏览器会话分开，服务端只保存两者的摘要。邀请片段、二维码和 Cookie 不得转发或交给模型。固定页本身不带权限。设备凭证使用限定路径的 HttpOnly、SameSite=Strict Cookie，HTTPS 下带 Secure。仅在已加密的受控私网内使用私有 IP 的 HTTP。丢失设备时[撤销设备访问](docs/operations.md#zepp-网页登录与重新登录)。
 - 生产 API 令牌用 `--output` 写到仓库外的新私密文件，数据库只保存摘要。令牌绑定用户，按[权限表](docs/agents.md#鉴权和身份)授予最小权限。`X-User-Id` 只核对身份。
 
 ## 限制访问与外发

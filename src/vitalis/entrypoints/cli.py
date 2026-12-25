@@ -396,7 +396,9 @@ def main(argv: list[str] | None = None) -> int:
     subcommands.add_parser("api", help="Authenticated HTTP business client (vitalis api --help)")
     connect = subcommands.add_parser("connect-zepp", help="Open your Vitalis login page using a manage-scoped API token")
     connect.add_argument("--qr", action="store_true", help="Show a private one-time phone QR in this terminal")
-    connect.add_argument("--sync-days", type=int, help="Override the automatic sync window (1–730 days)")
+    mode = connect.add_mutually_exclusive_group()
+    mode.add_argument("--sync-days", type=int, help="Override the automatic sync window (1–730 days)")
+    mode.add_argument("--device", action="store_true", help="Invite your browser to the private /zepp page for 30 days")
     subcommands.add_parser("serve", help="Start the loopback API process")
     subcommands.add_parser("worker", help="Start scheduled synchronization and delivery")
     subcommands.add_parser("doctor", help="Check configuration and schema without exposing secrets")
@@ -490,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "connect-zepp":
             from vitalis.entrypoints.zepp_connect import connect_zepp
 
-            return connect_zepp(qr=args.qr, sync_days=args.sync_days)
+            return connect_zepp(qr=args.qr, sync_days=args.sync_days, device=args.device)
         if args.command == "serve":
             import uvicorn
 

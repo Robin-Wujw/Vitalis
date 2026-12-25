@@ -108,6 +108,17 @@ def test_quickstart_provisions_read_access_before_starting_the_demo_api():
     assert r"C:\Users\Public" not in guide
 
 
+def test_zepp_entry_points_to_the_fixed_page_without_extension_setup():
+    guide = _read("docs/zepp.md")
+    hub = _read("docs/README.md")
+    assert "connect-zepp --device --qr" in guide
+    assert "`/zepp`" in guide and "认领" in guide and "移除此设备" in guide
+    assert "clients/browser_extension" not in guide + hub
+    paths = app.openapi()["paths"]
+    for path in ("/api/connect/zepp/device-invites", "/api/connect/zepp/device-revocations"):
+        assert path in guide and "post" in paths[path]
+
+
 def test_runtime_examples_track_api_worker_and_authentication():
     paths = app.openapi()["paths"]
     assert "/api/data-status" in paths

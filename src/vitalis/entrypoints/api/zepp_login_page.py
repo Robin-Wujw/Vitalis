@@ -51,7 +51,7 @@ _FORM = Template("""
   <fieldset id="fields" disabled>
     <label for="account">手机号或邮箱</label>
     <input id="account" name="username" autocomplete="username" inputmode="email"
-           autocapitalize="none" spellcheck="false" required maxlength="320" placeholder="Zepp App 中使用的账号">
+           autocapitalize="none" spellcheck="false" required maxlength="320" placeholder="输入 Zepp 手机号或邮箱">
     <div class="row"><label for="password">密码</label>
       <a href="$reset" target="_blank" rel="noopener noreferrer">忘记密码？</a></div>
     <div class="secret">

@@ -1,17 +1,18 @@
-# Vitalis Zepp Login Extension
+# Zepp browser extension (optional)
 
 [简体中文](README.md)
 
-This Manifest V3 extension is the browser side of Vitalis Zepp pairing. The directory is self-contained when packaged and does not rely on repository-relative documentation.
+For the usual web sign-in, run `vitalis connect-zepp`. Use this self-contained extension if you need browser pairing.
 
-## Pairing
+## Pair a browser
 
-1. Open `chrome://extensions` or `edge://extensions`.
-2. Enable developer mode, choose **Load unpacked**, and select this directory.
-3. On an initialized Vitalis service, call `POST /api/connect/zepp/pair` with a Bearer token that has the `manage` scope. The response contains a one-time pairing code and `scan_url`; open that URL only on the official Zepp page.
-4. Enter the Vitalis service origin and pairing code in the popup, then choose **Login and connect**.
-5. Complete sign-in on the official page. The extension resumes pairing and reports when sign-in is required again.
+1. Open `chrome://extensions` or `edge://extensions`, enable developer mode, choose **Load unpacked**, and select this directory.
+2. Add the exact `chrome-extension://<extension ID>` origin to `VITALIS_PAIRING_ALLOWED_ORIGINS` and restart the API. Hosts other than localhost and 127.0.0.1 require browser-trusted HTTPS and site permission.
+3. Call `POST /api/connect/zepp/pair` with a client authorized for `manage`. Open the returned `scan_url` path on your own Vitalis server to get the one-time code. Keep the page and code private.
+4. Enter the Vitalis origin and pairing code in the popup and choose **登录并自动连接**. Enter your password or verification code only on the Zepp website. Check the popup after sign-in.
 
-The non-local Vitalis origin must use browser-trusted HTTPS. Configure the exact `chrome-extension://<extension ID>` origin shown by the browser in `VITALIS_PAIRING_ALLOWED_ORIGINS`, then restart the API. Host permission does not authorize the extension on the server or bypass API authentication.
+## Troubleshooting
 
-Starting a new pairing flow clears the locally retained browser-link token. The popup keeps both pasted fields across a close/reopen. Cookie discovery uses only allowlisted Zepp/Huami domains and known login-cookie names, and the page bridge reads only fixed credential keys. Credentials are never written to extension storage or logs. A local diagnostic may show cookie counts and name/domain pairs, never values; it is cleared after pairing.
+Check the extension origin, site permission, and code expiry. The popup keeps both draft fields when closed. Starting a new pairing clears the previous browser-link token.
+
+The extension checks only allowed domains and known sign-in fields. It does not store or log Zepp credentials. Local diagnostics show cookie counts, names, and domains without values and are cleared after pairing.

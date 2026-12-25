@@ -233,6 +233,8 @@ def sdist_sources() -> set[str]:
         "docs/README.md", "docs/deployment.md", "docs/quickstart.md", "docs/reports.md",
         "docs/architecture.md", "docs/data-contracts.md", "docs/zepp.md",
         "docs/agents.md", "docs/operations.md",
+        "docs/reference/zepp-data.md", "docs/reference/recovery.md",
+        "docs/reference/training.md", "docs/reference/charts.md",
         "skills/vitalis/SKILL.md", "skills/vitalis/references/api.md",
         "skills/vitalis/scripts/vitalis_api.py",
         "tools/check.py", "tools/check_docs.py", "tools/generate_api_reference.py",

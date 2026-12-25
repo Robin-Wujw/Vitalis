@@ -1,46 +1,40 @@
-# 从 ZeppBridge 补充数据与训练能力
+# ZeppBridge 能力对照
 
-[改动计划](README.md) · P1 · 状态：待验证和选择
+[改动计划](README.md) · P1 · 状态：候选能力待验证与取舍
 
 ## 现在是什么情况
 
-依据 2026-12-14 核对的 [ZeppBridge 606f8eda](https://github.com/lingcang728/ZeppBridge/tree/606f8eda8dde2cfca3413c08b2fe6738ea3e640d)。下文的路径指上游实现。候选接口还没有用本账号验证。排期先看现有数据能否解决问题，再评估新增采集与授权成本。
+对照 [ZeppBridge 固定版本](https://github.com/lingcang728/ZeppBridge/tree/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src)。下列路径相对该源码目录。候选接口未经本账号验证。先用[已有查询](../reference/zepp-data.md#查询目录)解决问题，沿用当前登录方式，不接官方 OAuth。
 
 ## 接下来做什么
 
-1. **训练明细按变化刷新**。Vitalis [当前调度](../../src/vitalis/adapters/zepp/sync_coordinator.py)按窗口刷新。对照[修改标记](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/normalizer/change_marks.rs)和[明细队列](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/storage/detail_refresh.rs)，先离线核对同一场的列表 `updateTime` 与最近一次完整明细所对应的版本。优先补缺和版本变动，失败退避，保留完整旧明细和用户纠错。缺标记、首次读取和定期复核仍走现有窗口。用只改一组重量、陈旧列表、部分明细、跨日和断点重启验收，统计少发的请求数与漏更数。只能缩短正式同步，不能加速设备上传。
-2. **核对运动后心率回落的到达时间**。按[设备采样规则](../data-contracts.md#设备归属与账户汇总)分别核对晚报截止时可用的同设备配对和后续同步补齐的配对，验证归档到达时机、短窗查询成本及真实晚报可读性。不能以事后补齐推断原推送的实际覆盖。
-3. **任意两段时间对比和周心率分区**。参考[两窗口](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/insight/analysis/periods.rs)与[心率区间](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/insight/analysis/zones.rs)。共用 Vitalis 已有的训练统计和[月报口径](monthly-comparison-consistency.md)，按同源、同单位和同一种日界比较，分别列出两侧日期、样本数、有效日和覆盖率。周分区按时间差累计，长间断留空，保留分区模型版本。验收窗口不等长、同名多来源、设备切换、缺一周和分区边界。
+### 优先验证已有数据
 
-## Zepp 接口差异
+1. **按变化刷新明细**　对照 `normalizer/change_marks.rs`、`storage/detail_refresh.rs` 与[当前调度](../../src/vitalis/adapters/zepp/sync_coordinator.py)。离线核对列表 `updateTime` 和最新完整明细版本。先补缺与变动，失败退避，保护旧完整值和纠错。首次、缺标记、定期复核仍按窗口。用单组改重、陈旧列表、部分明细、跨日与重启统计节省请求和漏更。
+2. **[运动后心率](../reference/training.md#训练后观测与个人关联)**　区分晚报截止时已有的同设备配对和后续补齐，核对归档到达时间、短窗查询成本及私密预览。
+3. **两窗比较与周心率分区**　参考 `insight/analysis/periods.rs` 和 `zones.rs`。复用训练统计及[月报口径](monthly-comparison-consistency.md)。同源、同单位和同日界比较，分别列日期、样本、有效日与覆盖。分区按时间差累计，保留模型版本，长间断留空。验收不等长窗口、多来源、换设备、缺周和边界。
 
-| 候选 | 可以补什么 | 首次验证与限制 |
-| --- | --- | --- |
-| [饮食事件](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/fetcher/wellness.rs#L127-L141) | `GET /v2/users/me/events` 取 `eventType=Food`，按餐展示营养记录。 | 省略 `subType`，当前常规客户端会带上它。先用合成请求核对参数和[逐餐解析](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/normalizer/food.rs)，再看地区与账号是否有数据。按修订处理跨窗重复、删除和缺项，不把空响应当未进食。 |
-| [血压候选](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/connectors/zepp/mod.rs#L415-L441) | `GET /users/me/bloodPressure` 的日期参数，以及 `/v2/users/me/events` 的 `blood_pressure/real_data`。 | 上游也未核实有读数的账号。先验证区域、同次成对读数、单位、来源和本地日期边界。默认不采集，不以空页判定设备能力。 |
-| [设备型号目录](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/connectors/zepp/mod.rs#L372-L383) | `GET /device/settings/meta` 按 `deviceSources` 查询历史训练中已解绑的型号。 | 型号码只能补型号，不能据此关联个人设备、样本或融合结果。核对未知编号和多台同型号。 |
-| [力量动作目录](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/connectors/zepp/mod.rs#L545-L566) | 按语言和版本核对现有静态动作表。 | 先做版本差异审计。子集、空表和名称变化不能覆盖[已核验映射](strength-muscle-mapping.md)或用户纠错。 |
-| [官方只读接口](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/official/fetch.rs#L100-L122) | 独立 OAuth 下验证 `/users/-/sleep`、`/users/-/heartrates`、分小时活动、运动与体重。 | 区分授权、覆盖和来源，不假定比现有通道早到，不能以官方睡眠 HRV 替代三项同版账户汇总。先用重叠日期比较时区、遗漏与重复。 |
-| [训练备注和主观用力程度](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/connectors/zepp/mod.rs#L580-L660)、[训练计划发布](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/training_plan/publish.rs) | 在本地提示即将写入的差异，确认后才考虑写回 Zepp。 | 远端写入与读取权限分离，单次确认目标、日期和覆盖范围。遇到未知结果优先读回，不自动重发。整周覆盖风险单列。 |
+### 云端候选
 
-## 可复用的本地实现
-
-| 领域 | 具体差距与验收 |
+| 能力 | 先验证什么 |
 | --- | --- |
-| 跑步和力量 | [距离纪录](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/storage/logbook/records.rs)区分连续距离窗口、整段分段和正式比赛，接[预测验证](running-performance-model.md)时隔离独立成绩。[力量变化](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/strength_progress/exercise.rs)按相同动作、重量含义与器械对比，先核验用户纠错和自重。 |
-| 路线和爬升 | [相似路线](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/insight/analysis/route.rs)与[主要爬坡段](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/workout_climbs/mod.rs)需要先验证轨迹编码、坐标系、时间覆盖和海拔噪声。默认不返回原始坐标。 |
-| 训练计划与生活记录 | [计划对照](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/storage/plan_adherence.rs)只展示同日同项目的候选训练，不自动确认完成。先从[赛事记录](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/storage/logbook/races.rs)验证，再选择鞋里程、伤病时段和生活事件。 |
-| 导入和纠错 | 参考[批次导入](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/import/mod.rs)、[可撤销修正](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/storage/overlays.rs)与[导出](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/export_formats.rs)。先做 FIT 文件重复导入、同场多来源、按批撤销和受影响日期重算，再评估 GPX、Apple Health、Strava 和训记。原始证据不覆盖。 |
-| API 和智能体 | 参考[增量查询](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/local_api/v1.rs)、[授权范围](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/access/mod.rs)和[写入审计](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/storage/mcp_writes.rs)。为现有 API 增补变更游标、删除标记、按流区分空响应与解析无产物，验证跨用户隔离、游标重放和字段授权。Skill 和 Hermes 继续使用同一 API。 |
+| 饮食 | `fetcher/wellness.rs` 与 `normalizer/food.rs`。`/v2/users/me/events` 的 Food 省略 subType，先验合成参数再查地区、账户、逐餐修订、删除和跨窗重复。空响应不代表未进食 |
+| 血压 | 默认不采集。`connectors/zepp/mod.rs` 的 `/users/me/bloodPressure` 和 `blood_pressure/real_data` 须核对地区、成对读数、单位、来源与日界 |
+| 型号与动作 | `/device/settings/meta` 按 deviceSources 查历史型号，不代替设备身份。核对未知码及同型号多台。动作表按语言与版本审计，子集或改名不得覆盖[映射和纠错](strength-muscle-mapping.md) |
+| 备注、RPE 与计划发布 | `training_plan/publish.rs` 仅作对照。远端写权限独立，先预览差异，单次确认目标、日期和覆盖范围，整周覆盖另审。结果未知先读回 |
 
-## 暂不照搬的判断
+### 本地候选
 
-- 用户没有记录睡前日志和晨起心情，不接入睡眠手记接口。
+| 能力 | 边界与上游位置 |
+| --- | --- |
+| 训练纪录 | `storage/logbook/records.rs` 区分连续距离、整段和正式比赛，隔离[验证成绩](running-performance-model.md)。`strength_progress/exercise.rs` 核对动作、器械、自重和计重含义 |
+| 路线与爬升 | `insight/analysis/route.rs`、`workout_climbs/mod.rs`。验证轨迹编码、坐标系、覆盖和海拔噪声，默认不返回坐标 |
+| 计划与生活记录 | `storage/plan_adherence.rs` 只列同日同项目候选，不确认完成。从 `storage/logbook/races.rs` 起，再评估鞋里程、伤病时段和生活事件。不接睡眠手记 |
+| 批量导入与纠错 | `import/mod.rs`、`storage/overlays.rs`、`export_formats.rs`。先验 FIT 去重、多来源、按批撤销和重算，再评估 GPX、Apple Health、Strava 和训记，保留原文 |
+| API | `local_api/v1.rs`、`access/mod.rs`、`storage/mcp_writes.rs`。验证变更游标、删除标记、空响应与无解析结果、跨用户隔离、重放和字段授权。Hermes 与 Skill 共用 API |
 
-- [云端探测](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/sync/probe.rs)可区分最新心率是否推进及证据不足。Vitalis 的账户汇总能独立更新，心率未变时仍需查汇总。上游同样通过手机上传，未找到强制远程唤醒手表的实现。真实时延继续由[晨报验证](wake-triggered-morning.md)跟踪。
-- [小时步数](https://github.com/lingcang728/ZeppBridge/blob/606f8eda8dde2cfca3413c08b2fe6738ea3e640d/src-tauri/crates/core/src/storage/hourly_steps.rs)读取固定字节布局。本账号尚未通过[日总量与分段核验](zepp-opaque-decoding.md)，不启用该算法，也不拿原始睡眠模式判断离床。
-- 已有[查询能力](../zepp.md)覆盖睡眠、运动、心率、压力、血氧、体成分、PAI 与训练阈值等。优先补数据缺口，不为同一数据重复增加入口。
+`sync/probe.rs` 的心率水位不能代表账户汇总进度，也不能强制唤醒手表。[晨报时延](wake-triggered-morning.md)单独验收。`storage/hourly_steps.rs` 的布局须先通过[步数对账](zepp-opaque-decoding.md)，不以原始模式判断离床。
 
 ## 怎样算完成
 
-选定的功能应分别通过合成样例、权限与缺失测试、来源和时间核对，再记录请求成本与实际覆盖。无需接入的项目记录取舍。所有条目完成验收或明确舍弃后移除此页和索引行。
+逐项记录采纳或舍弃理由。选用能力须通过合成、权限、缺失、来源与时刻检查，并给出实际覆盖及请求成本。所有候选明确取舍并完成相应验收后关闭。

@@ -3,6 +3,7 @@
 from pathlib import Path
 import re
 
+from tools.check import sdist_sources
 from vitalis.entrypoints.api.app import app
 from tools.check_docs import check_links
 
@@ -12,6 +13,8 @@ CANONICAL = {
     "docs/plan/README.md", "docs/deployment.md",
     "docs/quickstart.md", "docs/architecture.md", "docs/data-contracts.md",
     "docs/zepp.md", "docs/agents.md", "docs/operations.md", "docs/reports.md",
+    "docs/reference/zepp-data.md", "docs/reference/charts.md",
+    "docs/reference/recovery.md", "docs/reference/training.md",
     "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md",
 }
 
@@ -26,11 +29,51 @@ def test_documentation_navigation_has_one_owner_per_current_topic():
     rows = re.findall(r"^\| ([^|]+) \| \[[^]]+\]\(([^)]+)\) \|$", ownership, re.M)
     assert len(rows) >= 10
     assert len(rows) == len({topic.strip() for topic, _ in rows})
+    assert len(rows) == len({target for _, target in rows})
     for relative in CANONICAL:
         assert (ROOT / relative).is_file()
         target = relative.removeprefix("docs/") if relative.startswith("docs/") else "../" + relative
         assert f"]({target})" in ownership
     assert "旧版迁移" not in hub
+
+
+def test_all_guides_are_indexed_packaged_and_have_a_route_back():
+    docs = ROOT / "docs"
+    hub = _read("docs/README.md")
+    packaged = sdist_sources()
+    guides = [
+        path for path in docs.rglob("*.md")
+        if path != docs / "README.md" and path.relative_to(docs).parts[0] not in {"examples", "plan"}
+    ]
+    for path in guides:
+        relative = path.relative_to(docs)
+        assert f"]({relative.as_posix()})" in hub, relative
+        assert path.relative_to(ROOT).as_posix() in packaged, relative
+        parent = "../" * (len(relative.parts) - 1)
+        assert f"]({parent}README.md)" in path.read_text(encoding="utf-8"), relative
+
+
+def test_each_reference_is_reachable_from_its_related_guide():
+    for page, guide in (
+        ("charts", "reports"), ("recovery", "data-contracts"),
+        ("training", "data-contracts"), ("zepp-data", "zepp"),
+    ):
+        assert f"](reference/{page}.md)" in _read(f"docs/{guide}.md")
+    assert check_links(sorted((ROOT / "docs/reference").glob("*.md")), ROOT) == []
+
+
+def test_handbook_links_work_with_only_the_source_package_files(tmp_path):
+    pages = []
+    for relative in sdist_sources():
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.suffix == ".md":
+            target.write_bytes((ROOT / relative).read_bytes())
+            pages.append(target)
+        else:
+            # Only the path is needed for links to code, images and HTML.
+            target.touch()
+    assert check_links(pages, tmp_path, skill_dir=tmp_path / "skills/vitalis") == []
 
 
 def test_first_use_and_developer_routes_are_short_and_current():
@@ -97,9 +140,9 @@ def test_repository_rules_and_product_skill_have_distinct_roles():
 
 def test_plan_folder_indexes_exactly_its_open_items():
     index = _read("docs/plan/README.md")
-    listed = set(re.findall(r"\]\(([a-z0-9-]+\.md)\)", index))
+    listed = re.findall(r"\]\(([a-z0-9-]+\.md)\)", index)
     present = {path.name for path in (ROOT / "docs" / "plan").glob("*.md")} - {"README.md"}
-    assert listed == present
+    assert sorted(listed) == sorted(present)
     assert not (ROOT / "docs" / "plan.md").exists()
 
 

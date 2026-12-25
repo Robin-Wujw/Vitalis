@@ -8,7 +8,7 @@
 
 ## 从周五到周一，发生了什么？
 
-周报在周日结束，身体的变化可能延续到周一。下图展示了合成数据中连续 14 晚的记录。8 月 7 日到 10 日，睡眠心率变异性（HRV）降低，睡眠静息心率和皮温偏差同时升高。**28 晚恢复回顾**把分属两周的这四晚连起来看。
+周报在周日结束，身体的变化可能延续到周一。下图展示了合成数据中连续 14 晚的记录。8 月 7 日到 10 日，睡眠心率变异性（HRV）降低，睡眠静息心率和皮温偏差同时升高。[28 晚恢复回顾](docs/reference/recovery.md#28-晚恢复回顾)把分属两周的这四晚连起来看。
 
 ![合成数据，8 月 7 日到 10 日连续四晚，睡眠 HRV 为 40 毫秒，静息心率为每分钟 69 次，皮温偏差为正 0.8 摄氏度。虚线分隔两个自然周。](docs/examples/recovery-review.svg)
 
@@ -16,7 +16,7 @@
 >
 > 周五到周日分别睡了 7 小时 22 分、7 小时 14 分、7 小时 06 分。周一的 6 小时 58 分属于下一周。
 
-启用 [Hermes 双 Agent 复核](docs/agents.md#逐夜回顾与独立复核)后，遇到这样的变化，一个角色定位值得细看的日期，另一个独立核对可能影响解释的因素，比如睡眠记录有无缺口、训练发生在变化之前还是之后。只问昨晚睡了多久时，Hermes 可以直接读记录。
+启用 [Hermes 独立复核](docs/agents.md#逐夜回顾与独立复核)后，两个角色分别定位变化日期、检查睡眠缺口和训练时间等影响因素。简单问题可以直接查记录。
 
 ## 按问题选报告
 
@@ -42,18 +42,15 @@ uv run --locked --extra dev python tools/generate_report_examples.py --output .t
 
 看到 `generated 6 report examples; no notifications sent` 后，用浏览器打开 `.tmp/vitalis-preview/morning.html`。同目录的 `daily.charts.html` 可查看图表，`daily.md` 可直接阅读或复制。再次执行会更新该目录的示例文件。
 
-想自己调用 API、导出某天的报告，或换成自己的设备记录，请继续看[快速开始](docs/quickstart.md)。
+## 接下来做什么
 
-## 数据如何流转
+- **试用**　[用 API 导出日报](docs/quickstart.md) · [连接自己的 Zepp 账号](docs/zepp.md) · [读懂报告](docs/reports.md)
+- **维护**　[运行与排障](docs/operations.md) · [当前架构](docs/architecture.md) · [参与开发](CONTRIBUTING.md) · [完整文档](docs/README.md)
 
-1. **采集与分析**　后台 worker 同步 [Zepp](docs/zepp.md) 记录，按来源、设备、单位和日期核对数据，保存分析时能看到的事实和个人参照。
-2. **读取与推送**　API、报告和可选的 PushPlus 推送共用已保存的分析结果。迟到的数据会触发相关日期重算，缺失记录保留为空。没有训练记录的日子不能直接算作休息日。
-3. **对话与隐私**　Hermes 通过有权限范围的 API 读取记录。启用模型复核会把最多 28 晚的相关指标发给配置的模型服务。只有你明确要求记录时，Hermes 才会写入反馈。
+## 数据与隐私
 
-Vitalis 处于预发布阶段，用于观察个人趋势。穿戴设备读数无法确定病因或确认康复。事后回顾发现变化，也不能证明当时已发出提醒。
+后台同步后保存分析快照。API、报告和推送共用同一份结果。记录晚到时重算相关日期，缺测不补零。启用 Hermes 复核会将最多 28 晚的相关指标发给配置的模型服务。只有你明确要求记录时，Hermes 才会写入反馈。
 
-## 深入了解
+Vitalis 处于预发布阶段，用于观察个人趋势。穿戴设备读数无法确定病因或确认康复。事后发现变化也不能证明当时已发出提醒。
 
-- **使用与部署**　[连接 Zepp](docs/zepp.md#网页登录主入口) · [报告与渠道](docs/reports.md) · [接入 Hermes](docs/agents.md) · [运维与排障](docs/operations.md)
-- **开发与发布**　[当前架构](docs/architecture.md) · [数据合同](docs/data-contracts.md) · [改动计划](docs/plan/README.md) · [参与开发](CONTRIBUTING.md) · [发布流程](docs/deployment.md)
-- **安全与许可**　[安全报告](SECURITY.md) · [第三方声明](THIRD_PARTY_NOTICES.md)。Vitalis 项目本身尚未声明许可证。
+[安全与隐私](SECURITY.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · Vitalis 项目本身尚未声明许可证。

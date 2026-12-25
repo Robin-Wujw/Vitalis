@@ -540,6 +540,7 @@ def reauth_job(now: datetime | None = None) -> int:
     """Renew an expired Zepp credential, or send a phone re-login link once a day."""
     from vitalis.adapters.notifications import PushMessage, PushService
     from vitalis.adapters.persistence import HealthRepository, session_scope
+    from vitalis.application.connection import ConnectionOperationError
     from vitalis.bootstrap import get_connection_service, get_zepp_login_adapter
     from vitalis.time import local_day
 
@@ -563,8 +564,14 @@ def reauth_job(now: datetime | None = None) -> int:
                     log.info("zepp credential renewed: user=%s attempt=%s", user_id, attempt_id)
                     handled += 1
                     continue
+                except ConnectionOperationError as exc:
+                    if not exc.needs_reauth:
+                        log.warning("Zepp renewal not confirmed; will check again on the next scheduled run")
+                        continue
+                    log.warning("Zepp renewal requires a new login")
                 except Exception:
-                    log.warning("zepp credential renewal failed: user=%s", user_id)
+                    log.warning("Zepp renewal unavailable; keeping the current connection")
+                    continue
                 finally:
                     adapter.close()
             if notified or not settings.public_url:

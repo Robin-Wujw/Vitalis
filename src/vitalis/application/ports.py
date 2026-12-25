@@ -492,6 +492,13 @@ class SourceAccountRepository(Protocol):
 
     def sync_attempt(self, attempt_id: str, user_id: str | None = None) -> Any: ...
 
+    def sync_chunk_counts(self, attempt_id: str, *, user_id: str) -> dict[str, int]: ...
+
+    def sync_attempts(
+        self, user_id: str, source: str | None = None, statuses: tuple[str, ...] | None = None,
+        limit: int = 100,
+    ) -> list[Any]: ...
+
 
 class UnitOfWorkPort(Protocol):
     """Application-facing transaction contract with explicit commit."""

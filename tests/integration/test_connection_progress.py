@@ -162,6 +162,84 @@ def test_application_window_validation_precedes_side_effects(connection_store, d
         assert db.query(SyncAttempt).count() == 0
 
 
+def test_reconnect_uses_last_successful_full_window_not_probe_or_other_identity(client, connection_store):
+    user = "reconnect-history"
+    headers = {"X-User-Id": user}
+    create = "/api/connect/zepp/pair"
+    first = client.post(create, headers=headers).json()
+    assert first["sync_days"] == 180
+    response = client.post(first["submit_path"], json={
+        "cookie": '{"userid":"reconnect-vendor","apptoken":"synthetic"}',
+    }).json()
+    with connection_store.factory.begin() as db:
+        prior = db.get(SyncAttempt, response["sync_attempt_id"])
+        prior.status = "succeeded"
+        prior.created_at = (NOW - timedelta(days=5)).replace(tzinfo=None)
+        prior.finished_at = prior.created_at
+        prior.window_end = datetime.combine(DAY - timedelta(days=4), datetime.min.time())
+        prior.window_start = prior.window_end - timedelta(days=180)
+        from vitalis.adapters.zepp import ZeppConnector
+        probe = ZeppConnector(mock=True).create_attempt(
+            user, days=1, trigger="morning_probe", sleep_only=True, repository=HealthRepository(db))
+        probe.created_at = (NOW - timedelta(hours=1)).replace(tzinfo=None)
+        probe.finished_at = probe.created_at
+        probe.status = "succeeded"
+    # Last inclusive sync day was five days ago. Re-read it along with the gap.
+    assert client.post(create, headers=headers).json()["sync_days"] == 6
+    assert client.post(create + "?sync_days=90", headers=headers).json()["sync_days"] == 90
+    assert client.post(create, headers={"X-User-Id": "different-owner"}).json()["sync_days"] == 180
+    with connection_store.factory.begin() as db:
+        db.get(SyncAttempt, response["sync_attempt_id"]).status = "partial"
+    assert client.post(create, headers=headers).json()["sync_days"] == 180
+
+
+def test_password_and_background_reconnection_share_one_gap_policy(client, connection_store):
+    from vitalis.adapters.zepp.login import ZeppLoginResult
+    from vitalis.entrypoints.api.app import app
+
+    user = "password-resume"
+    headers = {"X-User-Id": user}
+    provider = SimpleNamespace()
+
+    def login(account, password, country_code):
+        return ZeppLoginResult(source_user_id=account, region_host="api-mifitcn.zepp.com",
+                               app_token="synthetic-" + password, login_token="synthetic-renewal")
+
+    provider.login = login
+    app.dependency_overrides[connect._login_adapter] = lambda: provider
+    first = client.post("/api/connect/zepp/pair", headers=headers).json()
+    result = client.post(first["login_path"], json={"account": "same-source", "password": "first"})
+    assert result.status_code == 200
+    with connection_store.factory.begin() as db:
+        row = db.get(SyncAttempt, result.json()["sync_attempt_id"])
+        row.created_at = row.finished_at = (NOW - timedelta(days=6)).replace(tzinfo=None)
+        row.status = "succeeded"
+        row.window_end = datetime.combine(DAY - timedelta(days=5), datetime.min.time())
+        row.window_start = row.window_end - timedelta(days=180)
+    reconnect = client.post("/api/connect/zepp/pair", headers=headers).json()
+    assert reconnect["sync_days"] == 7
+    conflict = client.post(reconnect["login_path"], json={"account": "other-source", "password": "second"})
+    assert conflict.status_code == 409
+    assert conflict.headers["x-login-failure"] == "identity_conflict"
+    with connection_store.factory() as db:
+        assert HealthRepository(db).get_token(user).source_user_id == "same-source"
+        assert db.query(SyncAttempt).count() == 1
+    linked = client.post(reconnect["login_path"], json={"account": "same-source", "password": "second"})
+    assert linked.status_code == 200 and linked.json()["sync_days"] == 7
+    with connection_store.factory.begin() as db:
+        row = db.get(SyncAttempt, linked.json()["sync_attempt_id"])
+        assert row.window_end - row.window_start == timedelta(days=7)
+        row.status = "needs_reauth"
+        row.finished_at = NOW.replace(tzinfo=None)
+    provider.refresh = lambda token: login(token.source_user_id, "renewed", "CN")
+    renewed = connection_store.service.refresh_login(user, provider)
+    with connection_store.factory() as db:
+        repo = HealthRepository(db)
+        row = repo.sync_attempt(renewed, user_id=user)
+        assert row.window_end - row.window_start == timedelta(days=7)
+        assert repo.get_token(user).access_token == "synthetic-renewed"
+
+
 def test_oauth_window_cannot_be_changed_after_state_creation(client, connection_store):
     auth = client.post(
         "/api/connect/zepp/authorize?sync_days=90", headers={"X-User-Id": "oauth-window-bound"},

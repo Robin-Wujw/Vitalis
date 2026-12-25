@@ -6,8 +6,9 @@ Dependencies are provisioned explicitly by the caller, never by this runner.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 from pathlib import Path, PurePosixPath
 import shlex
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from time import monotonic
 import zipfile
 
 
@@ -118,14 +120,35 @@ def quick_checks() -> list[Check]:
 
 
 def backend_checks() -> list[Check]:
-    return [Check("backend:pytest", PYTEST + (
-        "tests",
-        "--ignore=tests/architecture",
-        "--ignore=tests/e2e",
-        "--ignore=tests/test_browser_extension.py",
-        "--ignore=tests/test_vitalis_skill.py",
-        "--ignore=tests/test_bilingual_markdown.py",
-    ), timeout=600)]
+    separate = ("contracts", "integration")
+    return [
+        Check("backend:pytest", PYTEST + (
+            "tests",
+            "--ignore=tests/architecture",
+            "--ignore=tests/e2e",
+            "--ignore=tests/test_browser_extension.py",
+            "--ignore=tests/test_vitalis_skill.py",
+            "--ignore=tests/test_bilingual_markdown.py",
+            *(f"--ignore=tests/{name}" for name in separate),
+        ), timeout=600),
+        *(Check(f"backend:{name}", PYTEST + (f"tests/{name}",), timeout=600) for name in separate),
+    ]
+
+
+def run_backend(env: dict[str, str]) -> int:
+    # Each pytest child has its own in-memory database and unique basetemp.
+    checks = backend_checks()
+    deadline = monotonic() + 600
+
+    def execute(check: Check) -> int:
+        remaining = int(deadline - monotonic())
+        if remaining <= 0:
+            return 124
+        return run_check(replace(check, timeout=min(check.timeout, remaining)), env=env)
+
+    with ThreadPoolExecutor(max_workers=len(checks)) as pool:
+        statuses = list(pool.map(execute, checks))
+    return next((code for code in statuses if code), 0)
 
 
 def clients_checks(ci: bool) -> list[Check]:
@@ -372,7 +395,7 @@ def run_target(target: str, *, ci: bool, env: dict[str, str]) -> int:
     if target == "quick":
         return run_steps(quick_checks(), env=env)
     if target == "backend":
-        return run_steps(backend_checks(), env=env)
+        return run_backend(env)
     if target == "clients":
         return run_steps(clients_checks(ci), env=env)
     if target == "docs":

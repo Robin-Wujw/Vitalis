@@ -1,8 +1,4 @@
-"""One-time browser-to-cloud pairing for Zepp credentials.
-
-The cloud never receives the Zepp password. A user-controlled browser extension
-reads the official login cookie and sends it through this short-lived channel.
-"""
+"""One-time Vitalis web login and the separate browser-extension pairing."""
 
 from __future__ import annotations
 
@@ -13,7 +9,8 @@ from vitalis.entrypoints.api.deps import authenticated_user, require_scope
 from vitalis.config import settings
 from vitalis.bootstrap import get_connector, get_connection_service
 from vitalis.application.connection import ConnectionOperationError
-from vitalis.application.connection_progress import INITIAL_SYNC_DAYS, iso_utc
+from vitalis.application.connection_progress import iso_utc
+from vitalis.entrypoints.zepp_origin import phone_origin
 from .connect import (
     PasswordLoginRequest,
     _login_adapter,
@@ -38,17 +35,15 @@ def _require_pairing_origin(request: Request) -> None:
         raise HTTPException(status_code=403, detail="不允许此浏览器来源提交凭据")
 
 
-def create_pairing(user_id: str, sync_days: int = INITIAL_SYNC_DAYS) -> dict:
-    """Create a pairing session for API callers and the server-rendered page."""
-    return get_connection_service().create_pairing(user_id, sync_days)
-
-
 @router.post("/pair", summary="创建 Zepp 云端配对会话")
 def create_zepp_pairing(
-    sync_days: int = Query(INITIAL_SYNC_DAYS, ge=1, le=730),
+    sync_days: int | None = Query(
+        None, ge=1, le=730, description="首次默认 180 天，重连默认从上次成功的完整同步窗口末日补取。",
+    ),
     user_id: str = Depends(require_scope("manage")),
 ) -> dict:
-    return {"user_id": user_id, **create_pairing(user_id, sync_days)}
+    pairing = get_connection_service().create_pairing(user_id, sync_days)
+    return {"user_id": user_id, "login_origin": phone_origin(settings.public_url), **pairing}
 
 
 @router.get("/pair/{pairing_id}", summary="查询 Zepp 配对状态")
@@ -74,6 +69,7 @@ def zepp_pairing_status(
         "sync_attempt_id": status.sync_attempt_id,
         "sync_status": status.sync_status,
         "attempt_status": status.sync_status,
+        "sync": status.sync,
         "connection_state": status.progress["state"] if status.progress else status.state,
         "sync_days": status.sync_days,
         "progress": status.progress,
@@ -89,6 +85,9 @@ def submit_zepp_password_login(
 ) -> dict:
     """Process one password in memory, then discard it before returning."""
     _require_login_origin(request)
+    if login_adapter is None:
+        raise HTTPException(status_code=409, detail="合成环境不连接真实 Zepp 账号",
+                            headers={"X-Login-Failure": "mock_only"})
     try:
         return get_connection_service(provider=get_connector("zepp")).submit_password_login(
             pairing_id,

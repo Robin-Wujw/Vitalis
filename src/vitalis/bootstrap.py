@@ -307,6 +307,7 @@ def get_connection_service(*, provider=None) -> ConnectionService:
         pairing_processing_lease_seconds=settings.pairing_processing_lease_seconds,
         pairing_rate_limit_attempts=settings.pairing_rate_limit_attempts,
         pairing_rate_limit_window_seconds=settings.pairing_rate_limit_window_seconds,
+        timezone_name=settings.timezone,
     )
 
 

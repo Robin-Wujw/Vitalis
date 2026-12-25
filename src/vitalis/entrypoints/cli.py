@@ -394,6 +394,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"%(prog)s {package_version}")
     subcommands = parser.add_subparsers(dest="command", required=True)
     subcommands.add_parser("api", help="Authenticated HTTP business client (vitalis api --help)")
+    connect = subcommands.add_parser("connect-zepp", help="Open your Vitalis login page using a manage-scoped API token")
+    connect.add_argument("--qr", action="store_true", help="Show a private one-time phone QR in this terminal")
+    connect.add_argument("--sync-days", type=int, help="Override the automatic sync window (1–730 days)")
     subcommands.add_parser("serve", help="Start the loopback API process")
     subcommands.add_parser("worker", help="Start scheduled synchronization and delivery")
     subcommands.add_parser("doctor", help="Check configuration and schema without exposing secrets")
@@ -476,7 +479,7 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--replay-user", dest="replay_user_id", required=True)
         command.add_argument("--start-date", "--start", dest="start_date", required=True)
         command.add_argument("--end-date", "--end", dest="end_date", required=True)
-        command.add_argument("--timezone", default=_settings().timezone)
+        command.add_argument("--timezone")
         if name == "apply":
             command.add_argument("--confirm", action="store_true")
     undo_replay = replay_commands.add_parser("undo", help="Restore the facts a replay application replaced")
@@ -484,12 +487,16 @@ def main(argv: list[str] | None = None) -> int:
     undo_replay.add_argument("--confirm", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.command == "connect-zepp":
+            from vitalis.entrypoints.zepp_connect import connect_zepp
+
+            return connect_zepp(qr=args.qr, sync_days=args.sync_days)
         if args.command == "serve":
             import uvicorn
 
             uvicorn.run(
                 "vitalis.entrypoints.api.app:app",
-                host=_settings().host, port=_settings().port, reload=False,
+                host=_settings().host, port=_settings().port, reload=False, access_log=False,
             )
         elif args.command == "worker":
             from vitalis.entrypoints.worker import main as worker
@@ -556,6 +563,8 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError("replay fixture requires --input PATH")
                 _replay_fixture_command(path, args.target_user_id, args.parser_version)
             elif args.replay_command in {"diff", "apply", "undo"}:
+                if args.replay_command != "undo" and args.timezone is None:
+                    args.timezone = _settings().timezone
                 print(json.dumps(_replay_apply_command(args), ensure_ascii=False, indent=2, default=str))
             else:
                 _replay_source_journal_command(args)

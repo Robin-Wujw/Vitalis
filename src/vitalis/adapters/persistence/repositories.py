@@ -3207,6 +3207,16 @@ class HealthRepository:
             statement.order_by(orm.SyncAttempt.created_at.desc()).limit(limit)
         ).scalars().all())
 
+    def sync_chunk_counts(self, attempt_id: str, *, user_id: str) -> dict[str, int]:
+        """Read live counts via the attempt/status index without loading payloads."""
+        rows = self.db.execute(
+            select(orm.SyncChunk.status, func.count())
+            .join(orm.SyncAttempt, orm.SyncAttempt.id == orm.SyncChunk.attempt_id)
+            .where(orm.SyncChunk.attempt_id == attempt_id, orm.SyncAttempt.user_id == user_id)
+            .group_by(orm.SyncChunk.status)
+        )
+        return {status: count for status, count in rows}
+
     def sync_chunks(
         self, attempt_id: str, user_id: str | None = None, status: str | None = None
     ) -> list[orm.SyncChunk]:

@@ -82,7 +82,7 @@ def create_app() -> FastAPI:
             else:
                 response = error_response(500, request_id)
         else:
-            if is_api and response.status_code >= 400:
+            if is_api and response.status_code >= 400 and not getattr(request.state, "pairing_error_page", False):
                 # Only fixed, non-secret headers survive the public error body.
                 kept = {
                     name: response.headers[name]
@@ -100,6 +100,9 @@ def create_app() -> FastAPI:
                         www_authenticate=response.headers.get("WWW-Authenticate") == "Bearer",
                     )
                 response.headers.update(kept)
+        if request.url.path.startswith("/api/connect/zepp/"):
+            response.headers["Cache-Control"] = "no-store, max-age=0"
+            response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Request-ID"] = request_id
         return response
 

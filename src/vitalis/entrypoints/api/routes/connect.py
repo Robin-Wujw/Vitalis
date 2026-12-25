@@ -1,15 +1,14 @@
 """Zepp connection, pairing, and credential routes."""
 from __future__ import annotations
 
+import base64
 import html as html_mod
 from importlib import resources
-import ipaddress
-import json
 import secrets
 import zipfile
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import qrcode
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -26,6 +25,8 @@ from vitalis.application.connection import ConnectionOperationError
 from vitalis.application.connection_progress import INITIAL_SYNC_DAYS, iso_utc
 from vitalis.application.ports import CredentialProvider
 from vitalis.entrypoints.api.deps import require_scope, require_user_id
+from vitalis.entrypoints.api.zepp_login_page import login_page, unavailable_page
+from vitalis.entrypoints.zepp_origin import phone_origin, private_address as _private_origin
 
 router = APIRouter(prefix="/connect", tags=["connect"])
 # Zepp's open platform routes to the official login for the account's region,
@@ -38,6 +39,9 @@ def _connector() -> CredentialProvider:
 
 
 def _login_adapter():
+    if settings.zepp_mock:
+        yield None
+        return
     adapter = get_zepp_login_adapter()
     try:
         yield adapter
@@ -71,6 +75,8 @@ def connection_http_error(error: ConnectionOperationError) -> HTTPException:
     failure = getattr(error, "failure_code", None)
     if failure in LOGIN_FAILURE_CODES:
         headers["X-Login-Failure"] = failure
+    elif error.kind in {"busy", "identity_conflict"}:
+        headers["X-Login-Failure"] = error.kind
     return HTTPException(
         status_code=error.http_status, detail="连接操作失败", headers=headers or None,
     )
@@ -218,14 +224,18 @@ def _cloud_pairing_html(user: str, cloud_base: str, pairing: dict) -> str:
 <body>
 <main>
   <header><div class="brand">VITALIS CLOUD</div><h1>连接 Zepp 健康数据</h1>
-    <p class="lead">在 Zepp 官方页面完成登录，Vitalis 云端随后自动同步。无需打开开发者工具，也无需手工复制 Cookie。</p></header>
-  <section><h2>安装登录扩展</h2>
+    <p class="lead">直接在 Vitalis 连接，或使用下方浏览器扩展。两种方式共用这一次连接机会。</p></header>
+  <section><h2>使用手机号或邮箱</h2>
+    <a class="download" href="/api/connect/zepp/login?code={pairing_code}">打开 Vitalis 连接页</a>
+    <div class="meta">无需安装扩展。密码经你的 Vitalis 服务转交 Zepp 验证，不保存密码。</div>
+  </section>
+  <section><h2>备用方式 · 安装登录扩展</h2>
     <a class="download" href="/api/connect/zepp/extension.zip">下载 Vitalis Zepp 登录扩展</a>
     <ol><li>解压后在 Chrome/Edge 扩展管理页选择“加载已解压的扩展程序”。</li>
       <li>打开扩展，填入下方 Vitalis 地址和一次性配对码。</li>
       <li>点击“登录并自动连接”，在打开的 Zepp 官方页面完成手机号或账号登录。</li>
       <li>登录成功后无需返回操作；扩展会自动连接、续期并在断联时提示。</li></ol>
-    <div class="meta">账号密码和验证码只提交给 Zepp 官方页面，Vitalis 不接收这些字段。</div>
+    <div class="meta">使用扩展时，账号密码和验证码只提交给 Zepp 登录页面。</div>
   </section>
   <section><h2>本次配对</h2>
     <div class="meta">Vitalis 地址</div><div class="pair"><code id="base">{cloud_esc}</code><button onclick="copyText('base')">复制</button></div>
@@ -258,14 +268,6 @@ def _public_base_url(request: Request) -> str:
     return str(request.base_url).rstrip("/")
 
 
-def _private_origin(host: str | None) -> bool:
-    try:
-        address = ipaddress.ip_address(host or "")
-    except ValueError:
-        return False
-    return address.is_private and not address.is_loopback
-
-
 def _require_login_origin(request: Request, *, submission: bool = True) -> None:
     """Apply the login page's transport and origin boundary.
 
@@ -278,10 +280,10 @@ def _require_login_origin(request: Request, *, submission: bool = True) -> None:
     production = settings.env in {"prod", "production"}
     # Plain HTTP is accepted only on a private address, i.e. inside an
     # encrypted overlay network such as ZeroTier; anything else needs HTTPS.
-    scheme = "http" if _private_origin(expected_parts.hostname) else "https"
+    scheme = expected_parts.scheme
     if production and (
         not settings.public_url
-        or expected_parts.scheme != scheme
+        or (scheme != "https" and not (scheme == "http" and _private_origin(expected_parts.hostname)))
         or request.headers.get("X-Forwarded-Proto", request.url.scheme).split(",", 1)[0].strip().lower() != scheme
     ):
         raise HTTPException(status_code=503, detail="登录页要求 HTTPS 或私有网络地址")
@@ -318,209 +320,36 @@ def _login_response_headers(nonce: str | None = None) -> dict[str, str]:
     }
 
 
-def _login_page_html(code: str, expires_at: str, *, nonce: str) -> str:
-    """Self-contained Zepp login page; no third-party assets or scripts."""
-    code_json = json.dumps(code, ensure_ascii=True)
-    expiry_json = json.dumps(expires_at, ensure_ascii=True)
-    reset_url = ZEPP_ACCOUNT_URL
-    reset_esc = html_mod.escape(reset_url, quote=True)
-    return f"""<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<meta name="referrer" content="no-referrer"/>
-<title>Vitalis · 连接 Zepp</title>
-<style nonce="{nonce}">
-:root {{ color-scheme: light; --ink: #16231d; --muted: #5d6e65; --line: #d7e2db; --brand: #136b54;
-  --brand-dark: #0d3d31; --soft: #eef5f1; --warn: #8a5a12; --bad: #a33a2b;
-  font-family: -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }}
-* {{ box-sizing: border-box; }}
-body {{ margin: 0; min-height: 100vh; background: #f3f6f4; color: var(--ink); display: flex; align-items: center; justify-content: center; padding: 32px 16px; }}
-.shell {{ width: min(980px, 100%); display: grid; grid-template-columns: 1fr 1.05fr; background: #fff;
-  border: 1px solid var(--line); border-radius: 14px; overflow: hidden; box-shadow: 0 18px 50px rgba(15,46,36,.08); }}
-.shell > section {{ min-width: 0; }}
-.intro {{ background: var(--brand-dark); color: #e8f2ed; padding: 44px 40px; display: flex; flex-direction: column; gap: 28px; }}
-.brand {{ font-size: 13px; font-weight: 750; letter-spacing: .14em; color: #9fd3bd; }}
-.intro h1 {{ margin: 0; font-size: 30px; line-height: 1.25; color: #fff; }}
-.intro p {{ margin: 12px 0 0; color: #c3d8ce; line-height: 1.7; font-size: 15px; }}
-.trust {{ list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }}
-.trust li {{ display: grid; grid-template-columns: 22px 1fr; gap: 10px; font-size: 14px; line-height: 1.55; color: #d6e6de; }}
-.trust svg {{ margin-top: 2px; }}
-.steps {{ list-style: none; margin: auto 0 0; padding: 0; display: grid; gap: 12px; }}
-.steps li {{ display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: center; font-size: 14px; color: #a9c4b8; }}
-.dot {{ width: 26px; height: 26px; border-radius: 50%; border: 2px solid #4c7a68; display: grid; place-items: center; font-size: 12px; font-weight: 700; }}
-.steps li.active {{ color: #fff; }} .steps li.active .dot {{ border-color: #9fd3bd; color: #9fd3bd; }}
-.steps li.done {{ color: #d6e6de; }} .steps li.done .dot {{ background: #9fd3bd; border-color: #9fd3bd; color: var(--brand-dark); }}
-.panel {{ padding: 44px 44px 36px; display: flex; flex-direction: column; }}
-.panel h2 {{ margin: 0 0 6px; font-size: 22px; }}
-.sub {{ margin: 0 0 22px; color: var(--muted); font-size: 14px; line-height: 1.6; }}
-label {{ display: block; font-size: 14px; font-weight: 650; margin: 16px 0 7px; }}
-.field {{ position: relative; }}
-input, select {{ width: 100%; min-height: 46px; border: 1px solid #bfcfc5; border-radius: 8px; background: #fff; color: var(--ink);
-  font: inherit; padding: 10px 12px; }}
-input:focus, select:focus {{ outline: 3px solid #bfe2d3; border-color: var(--brand); }}
-.toggle {{ position: absolute; right: 8px; top: 8px; min-height: 30px; padding: 0 10px; border: 0; border-radius: 6px;
-  background: var(--soft); color: var(--brand); font: inherit; font-size: 13px; cursor: pointer; }}
-button.primary {{ width: 100%; min-height: 48px; border: 0; border-radius: 8px; margin-top: 24px; background: var(--brand); color: #fff;
-  font: inherit; font-size: 16px; font-weight: 700; cursor: pointer; }}
-button.primary:hover {{ background: #0f5c48; }}
-button.primary:disabled {{ cursor: wait; opacity: .6; }}
-.status {{ margin-top: 18px; padding: 12px 14px; border-radius: 8px; background: var(--soft); font-size: 14px; line-height: 1.6; min-height: 46px; }}
-.status.warn {{ background: #fbf3e4; color: var(--warn); }} .status.bad {{ background: #fbeceb; color: var(--bad); }}
-.status.ok {{ background: #e3f3ec; color: var(--brand); }}
-.meta {{ margin-top: auto; padding-top: 22px; color: #7b8a82; font-size: 12.5px; line-height: 1.7; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }}
-a {{ color: var(--brand); }}
-@media (max-width: 760px) {{ body {{ padding: 0; align-items: stretch; }} .shell {{ grid-template-columns: 1fr; border-radius: 0; border: 0; }} .intro, .panel {{ padding: 30px 24px; }} .steps {{ margin-top: 0; }} }}
-</style>
-</head>
-<body>
-<main class="shell">
-<section class="intro">
-<div class="brand">VITALIS</div>
-<div><h1>连接你的 Zepp 账号</h1>
-<p>连接后 Vitalis 每天从 Zepp 云端读取睡眠、心率、HRV 和训练记录，用来生成晨报和晚报。</p></div>
-<ul class="trust">
-<li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9fd3bd" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-<span>密码只用来向 Zepp 官方登录一次，不保存、不写日志、不返回；保存的是加密的登录令牌。</span></li>
-<li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9fd3bd" stroke-width="2"><path d="M12 3 4 6v6c0 5 3.4 8.3 8 9 4.6-.7 8-4 8-9V6z"/></svg>
-<span>本页只在你的 ZeroTier 私有网络里打开，传输由 ZeroTier 端到端加密。</span></li>
-<li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9fd3bd" stroke-width="2"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>
-<span>只读取健康数据，不会改动你在 Zepp 里的任何设置。</span></li>
-</ul>
-<ol class="steps" id="steps">
-<li class="active"><span class="dot">1</span><span>登录 Zepp</span></li>
-<li><span class="dot">2</span><span>加密保存登录令牌</span></li>
-<li><span class="dot">3</span><span>回填近 180 天数据</span></li>
-<li><span class="dot">4</span><span>之后每天自动同步</span></li>
-</ol>
-</section>
-<section class="panel">
-<h2>Zepp 账号登录</h2>
-<p class="sub">用你在 Zepp App 里的手机号（或邮箱）和密码。</p>
-<form id="login-form" autocomplete="on">
-<label for="account">手机号或邮箱</label>
-<input id="account" name="username" autocomplete="username" maxlength="320" placeholder="例如 13800000000" required/>
-<label for="password">密码</label>
-<div class="field"><input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required/>
-<button type="button" class="toggle" id="toggle">显示</button></div>
-<label for="country">账号注册地区</label>
-<select id="country" name="country_code">
-<option value="CN" selected>中国大陆</option><option value="HK">中国香港</option><option value="TW">中国台湾</option>
-<option value="US">美国</option><option value="GB">英国</option><option value="DE">德国</option><option value="JP">日本</option>
-</select>
-<button class="primary" id="submit" type="submit">登录并连接</button>
-</form>
-<div id="status" class="status" role="status" aria-live="polite">填写后点“登录并连接”。</div>
-<div class="meta"><span>没有密码或忘了？打开 <a href="{reset_esc}" target="_blank" rel="noopener noreferrer">Zepp 官方开放平台</a>，点登录后选“忘记密码”，用手机验证码设置密码，再回来登录。</span>
-<span id="expiry"></span></div>
-</section>
-</main>
-<script nonce="{nonce}">
-(() => {{
-  const code = {code_json};
-  const expiresAt = new Date({expiry_json});
-  const form = document.getElementById("login-form");
-  const password = document.getElementById("password");
-  const button = document.getElementById("submit");
-  const status = document.getElementById("status");
-  const expiry = document.getElementById("expiry");
-  const loginPath = "/api/connect/zepp/pair/" + encodeURIComponent(code) + "/login";
-  const statusPath = "/api/connect/zepp/pair/" + encodeURIComponent(code);
-  const show = (text, kind = "") => {{ status.textContent = text; status.className = "status " + kind; }};
-  const step = (index) => {{
-    document.querySelectorAll("#steps li").forEach((item, i) => {{
-      item.className = i < index ? "done" : i === index ? "active" : "";
-    }});
-  }};
-  document.getElementById("toggle").addEventListener("click", (event) => {{
-    const hidden = password.type === "password";
-    password.type = hidden ? "text" : "password";
-    event.target.textContent = hidden ? "隐藏" : "显示";
-  }});
-  let finished = false;
-  const tick = () => {{
-    const left = Math.round((expiresAt - new Date()) / 60000);
-    if (finished || isNaN(left)) {{ expiry.textContent = ""; return; }}
-    expiry.textContent = left > 0 ? "本页 " + left + " 分钟内有效" : "本页已过期，请重新生成链接";
-    if (left <= 0) button.disabled = true;
-  }};
-  tick(); window.setInterval(tick, 30000);
-  async function poll() {{
-    try {{
-      const response = await fetch(statusPath, {{ cache: "no-store", headers: {{ "Accept": "application/json" }} }});
-      if (response.ok) {{
-        const data = await response.json();
-        const attempt = data.attempt_status;
-        if (data.status === "connected") {{
-          if (attempt === "succeeded" || attempt === "partial") {{
-            step(4); show("全部完成：历史数据已回填，之后每天自动同步，晨报和晚报照常推送。可以关闭本页。", "ok"); return;
-          }}
-          if (attempt === "failed" || attempt === "needs_reauth" || attempt === "cancelled") {{
-            show("已连接，但首次回填没有完成；worker 会按计划重试，不需要重新登录。", "warn"); return;
-          }}
-          step(2); show("已连接，正在回填近 180 天数据，通常几分钟到几十分钟；可以关闭本页，回填会继续。", "ok");
-        }}
-        if (data.status === "expired") {{ show("本页已过期；登录已完成的话，回填仍在后台继续。", "warn"); return; }}
-      }}
-    }} catch (_) {{}}
-    window.setTimeout(poll, 5000);
-  }}
-  form.addEventListener("submit", async (event) => {{
-    event.preventDefault();
-    button.disabled = true;
-    show("正在向 Zepp 官方登录…");
-    let response;
-    try {{
-      response = await fetch(loginPath, {{
-        method: "POST", cache: "no-store",
-        headers: {{ "Content-Type": "application/json", "Accept": "application/json" }},
-        body: JSON.stringify({{
-          account: document.getElementById("account").value.trim(),
-          password: password.value,
-          country_code: document.getElementById("country").value
-        }})
-      }});
-    }} catch (_) {{
-      password.value = ""; button.disabled = false;
-      show("连不上 Vitalis 服务，确认电脑已连上 ZeroTier 后重试。", "bad"); return;
-    }}
-    password.value = "";
-    if (response.ok) {{
-      finished = true; tick(); form.querySelectorAll("input,select,button").forEach((item) => item.disabled = true);
-      step(1); show("登录成功，令牌已加密保存。", "ok"); window.setTimeout(poll, 1000); return;
-    }}
-    const failure = response.headers.get("X-Login-Failure") || "";
-    button.disabled = false;
-    if (response.status === 429 || failure === "rate_limited") show("尝试次数过多，请过几分钟再试。", "warn");
-    else if (failure === "captcha_required") show("Zepp 要求图形验证，网页登录过不去。请先在 Zepp 官方开放平台（console.zepp.com）的登录页用“忘记密码”重设，再回来登录。", "warn");
-    else if (response.status === 409) show("这个 Zepp 账号已连接到另一个 Vitalis 用户。", "bad");
-    else if (response.status === 404 || response.status === 410) show("本页已过期或已经用过，请重新生成链接。", "warn");
-    else if (failure === "invalid_country_code") show("注册地区不对，换一个地区再试。", "bad");
-    else if (response.status === 401 || response.status === 403 || failure.startsWith("invalid_")) show("账号或密码不对，或者注册地区选错了。", "bad");
-    else if (response.status >= 502) show("Zepp 登录服务暂时连不上，请稍后重试。", "warn");
-    else show("登录没有完成，请稍后重试。", "bad");
-  }});
-}})();
-</script>
-</body>
-</html>"""
-
-
-@router.get("/zepp/login", response_class=HTMLResponse, summary="Zepp 账号密码登录页")
+@router.get("/zepp/login", response_class=HTMLResponse, summary="打开一次性 Zepp 连接页")
 def zepp_login_page(
     request: Request,
-    code: str = Query(..., min_length=1, max_length=128),
+    code: str = Query(""),
 ) -> Response:
     _require_login_origin(request, submission=False)
-    try:
-        status = get_connection_service().pairing_status(code)
-    except ConnectionOperationError as exc:
-        raise HTTPException(status_code=exc.http_status, detail="配对会话不存在或已过期") from exc
     nonce = secrets.token_urlsafe(18)
+    headers = _login_response_headers(nonce)
+    try:
+        # Never let a browser and the server pick different pairing identities.
+        if not 1 <= len(code) <= 128 or len(request.query_params.getlist("code")) != 1:
+            raise ConnectionOperationError("连接链接不完整", kind="not_found")
+        status = get_connection_service().pairing_status(code)
+        if status.status == "revoked":
+            raise ConnectionOperationError("已撤销", kind="expired")
+    except ConnectionOperationError as exc:
+        if exc.http_status in (404, 410) and "text/html" in request.headers.get("accept", ""):
+            request.state.pairing_error_page = True
+            return HTMLResponse(unavailable_page(nonce), status_code=exc.http_status, headers=headers)
+        raise HTTPException(status_code=exc.http_status, detail="配对会话不存在或已过期") from exc
+
+    origin = phone_origin(settings.public_url)
+    qr = None
+    if origin and status.status in {"waiting", "failed", "processing"}:
+        url = f"{origin}/api/connect/zepp/login?" + urlencode({"code": code})
+        qr = base64.b64encode(_qr_png(url)).decode("ascii")
     return HTMLResponse(
-        _login_page_html(code, iso_utc(status.expires_at) or "", nonce=nonce),
-        headers=_login_response_headers(nonce),
+        login_page(status, nonce=nonce, qr=qr, reset_url=ZEPP_ACCOUNT_URL, mock=settings.zepp_mock,
+                   private_network=bool(origin and _private_origin(urlsplit(origin).hostname))),
+        headers=headers,
     )
 
 
@@ -560,7 +389,7 @@ def zepp_qrcode_png(request: Request, state: str) -> Response:
 
 
 def _qr_png(content: str) -> bytes:
-    qr = qrcode.QRCode(border=2, box_size=10, error_correction=qrcode.constants.ERROR_CORRECT_M)
+    qr = qrcode.QRCode(border=4, box_size=10, error_correction=qrcode.constants.ERROR_CORRECT_M)
     qr.add_data(content)
     qr.make(fit=True)
     img = qr.make_image(fill_color="black", back_color="white")

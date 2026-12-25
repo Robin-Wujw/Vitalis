@@ -23,14 +23,21 @@ Mock 生成同构的睡眠、活动、训练和来源元信息，可离线执行
 
 ### 网页登录（主入口）
 
-不用插件，在电脑浏览器里用 Zepp 手机号或邮箱和密码连接：
+先按[运维说明](operations.md#zepp-网页登录与重新登录)启动真实环境的 API 与 worker。已有专属连接链接时直接在手机或电脑上打开，跳到第 2 步。无需安装插件或手工复制 Cookie。
 
-1. 按[运维说明](operations.md#zepp-网页登录与重新登录)配置可访问的服务地址。当前私有部署经 ZeroTier 访问；公网入口必须使用 HTTPS。
-2. 使用绑定本人且有 `manage` scope 的 Bearer，通过 `vitalis api request POST connect/zepp/pair`（stdin 输入 `{}`）取得并打开 `login_url`；默认 60 分钟有效。
-3. 在用户自己的 Vitalis 登录页输入账号和密码。密码只经该服务转交 Zepp，不保存；成功后加密保存令牌，并启动历史回填。
-4. 查看连接进度，确认回填和首次分析完成。登录成功不等于历史数据已经齐全。
+1. **发起连接。** 在装有 Vitalis 的电脑或服务器上配置 `VITALIS_API_BASE_URL` 和 `VITALIS_ACCESS_TOKEN_FILE`，后者指向绑定本人的 `manage` 令牌文件绝对路径。管理请求只经回环地址或 HTTPS 发出。选择一种方式即可。
 
-页面说明“登录 → 加密保存令牌 → 回填 180 天 → 每天同步”的进度。密码错误、地区不对、需要图形验证或尝试过多时，显示固定分类提示，不转发 Zepp 原始响应。不要在聊天、命令参数或日志里传密码、配对码和令牌。
+   | 使用场景 | 命令 |
+   | --- | --- |
+   | 本机有浏览器 | `uv run --locked --extra dev vitalis connect-zepp` 自动打开连接页 |
+   | SSH 远程终端 | `uv run --locked --extra dev vitalis connect-zepp --qr` 在私人交互终端显示一次性二维码 |
+
+2. **在本人设备登录。** 电脑页面可展开“改用手机扫码登录”。用手机相机扫码，核对自己的 Vitalis 地址；私网部署需先让手机接入同一网络。二维码只打开本次连接页，仍需用 Zepp 手机号或邮箱、注册地区和密码登录。密码经你的 Vitalis 服务转交 Zepp 验证，服务只加密保存令牌。合成环境不连接真实账号。
+3. **查看同步进度。** 保持二维码展开，电脑端会跟随手机的登录结果。连接成功后可关闭页面，在链接有效期内重新打开即可继续看进度。断网后先查原会话，不自动重发密码。页面会区分等待、已处理任务数、等待重试、部分同步、完成、取消、失败及需要重新登录。任务完成不保证每天都有观测，也不说明报告已送达。
+
+链接时效以页面倒计时为准。二维码与链接均限本人使用，不发到聊天、日志或共享屏幕。过期后重新发起连接。需要图形验证时按 Zepp 提示操作，尝试过多时等待倒计时结束。
+
+已有管理客户端仍可用 `POST /api/connect/zepp/pair` 创建会话，返回相对路径 `login_url` 和部署配置的 `login_origin`。使用短期配对码读取 `GET /api/connect/zepp/pair/{pairing_id}` 时，`sync` 仅包含本次任务的状态、已处理数、总数和下一次重试时间。用户级数据覆盖和报告进度通过带 `read` 权限的 `GET /api/connect/zepp/progress` 查询。
 
 按 2026-10-14 核对的官方网页流程，手机验证码用于注册或重置密码，不能直接登录。没有密码时，按页面指引到 `console.zepp.com`，由官方按地区跳转，再用“忘记密码”设置密码；不是把验证码交给 Vitalis。
 
@@ -65,7 +72,9 @@ Idempotency-Key: <new-or-reused-key>
 
 响应中的 `job_id` 只表示已入队。用 `GET /api/jobs/{job_id}` 查看 attempt/chunk 状态，用 `GET /api/data-status` 查看覆盖和最近结果。取消需要 `sync` scope 的 `POST /api/jobs/{job_id}/cancel`。来源撤销使用 `manage` scope 的 `POST /api/sources/zepp/revoke`；撤销保留本地事实，但 fencing 旧 worker，不能把旧凭据状态写回。
 
-首次连接成功后，worker 回填 180 天历史，完成后自动排队首次分析。进度用 `GET /api/connect/zepp/progress` 读取，状态依次为 `connected` → `credential_verified` → `backfill_requested` → `backfill_progress` → `bootstrap_analysis_queued` → `first_report_ready` → `daily_cadence`，同时给出实际覆盖和暖机进度。
+首次连接默认回填 180 天，完成后自动排队首次分析。再次连接或自动续期时，从最近 100 次成功同步中查找同一来源账号、相同时区的最近完整同步窗口，跳过单项探测、指定数据流、训练专项和原始请求。按服务本地日从该窗口末日重读到本次截止日，至少 2 天、最多 730 天；若链接可能跨午夜使用，预留跨日重叠。没有可靠参照时仍取 180 天。需要明确历史范围时，在发起连接时指定 `--sync-days 90` 或 `POST /api/connect/zepp/pair?sync_days=90`，允许 1～730 天。
+
+首次连接进度用 `GET /api/connect/zepp/progress` 读取，状态依次为 `connected` → `credential_verified` → `backfill_requested` → `backfill_progress` → `bootstrap_analysis_queued` → `first_report_ready` → `daily_cadence`，同时给出实际覆盖和暖机进度。
 
 训练明细先落盘再流式解析，单条响应最多 32 MB、展开后最多 25 万个样本（各逐秒序列合计约每秒 10 个，约 6.5 小时）；超过时记为 `resource_limit`，不记成无法识别。实测最大的真实明细是 4 小时 39 分的马拉松：响应 1.6 MB、16.7 万个样本，服务器上解析 4.1 秒、进程峰值 309 MB，在 worker 的 500 MB 软上限内。明细回填统一通过 `POST /api/sync-jobs` 的 `detail_only`/`detail_limit` 参数排队，每批成功后核对覆盖再继续。
 

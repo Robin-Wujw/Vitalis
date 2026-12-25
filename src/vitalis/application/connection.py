@@ -12,8 +12,9 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
-from .connection_progress import INITIAL_SYNC_DAYS, connection_progress, iso_utc, utc
+from .connection_progress import INITIAL_SYNC_DAYS, MAX_SYNC_DAYS, connection_progress, iso_utc, utc
 from .ports import (
     BrowserLinkClaim,
     CredentialInput,
@@ -78,6 +79,8 @@ class PairingStatus:
     state: str = "waiting"
     sync_days: int = INITIAL_SYNC_DAYS
     progress: dict | None = None
+    sync: dict | None = None
+    server_time: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +146,7 @@ class ConnectionService:
         pairing_processing_lease_seconds: int = 120,
         pairing_rate_limit_attempts: int = 12,
         pairing_rate_limit_window_seconds: int = 60,
+        timezone_name: str = "UTC",
         now_factory: Callable[[], datetime] | None = None,
     ) -> None:
         self._unit_of_work_factory = unit_of_work_factory
@@ -152,6 +156,7 @@ class ConnectionService:
         self.pairing_processing_lease_seconds = pairing_processing_lease_seconds
         self.pairing_rate_limit_attempts = pairing_rate_limit_attempts
         self.pairing_rate_limit_window_seconds = pairing_rate_limit_window_seconds
+        self._zone = ZoneInfo(timezone_name)
         self._now = now_factory or (lambda: datetime.now(timezone.utc))
 
     @property
@@ -319,14 +324,42 @@ class ConnectionService:
             raise
         return user_id, token, attempt
 
+    def _resume_days(self, repo: SourceAccountRepository, user_id: str, now: datetime, until: datetime) -> int:
+        """Re-read the last covered local day and the gap. Never infer coverage from a probe."""
+        account = repo.source_account_status(user_id, self.source)
+        if not account or account["status"] != "active":
+            return INITIAL_SYNC_DAYS
+        today = utc(now).astimezone(self._zone).date()
+        latest = None
+        for row in repo.sync_attempts(user_id, self.source, statuses=("succeeded",), limit=100):
+            if (row.source_account_id != account["id"] or row.timezone != str(self._zone)
+                    or row.trigger not in {"pairing_initial", "token_import", "morning", "evening", "nightly", "manual"}
+                    or not row.finished_at or utc(row.finished_at) > utc(now)):
+                continue
+            options = row.options or {}
+            if any(options.get(key) for key in ("workout_only", "detail_only", "sleep_only", "streams", "raw_request")):
+                continue
+            end = (utc(row.window_end) - timedelta(microseconds=1)).astimezone(self._zone).date()
+            if end <= today and (latest is None or end > latest):
+                latest = end
+        if latest is None:
+            return INITIAL_SYNC_DAYS
+        # A link can be opened after midnight. Keep the overlap even then.
+        last = (utc(until) - timedelta(microseconds=1)).astimezone(self._zone).date()
+        return min(MAX_SYNC_DAYS, max(2, (max(today, last) - latest).days + 1))
+
     def create_pairing(
-        self, user_id: str, sync_days: int = INITIAL_SYNC_DAYS, *, ttl_minutes: int | None = None,
+        self, user_id: str, sync_days: int | None = None, *, ttl_minutes: int | None = None,
     ) -> dict:
-        sync_days = self._sync_days(sync_days)
+        if sync_days is not None:
+            sync_days = self._sync_days(sync_days)
         pairing_id = secrets.token_urlsafe(24)
         ttl = ttl_minutes if ttl_minutes is not None else self.pairing_ttl_minutes
-        expires_at = self._now() + timedelta(minutes=max(1, min(ttl, 1440)))
+        now = self._now()
+        expires_at = now + timedelta(minutes=max(1, min(ttl, 1440)))
         with self._unit_of_work_factory() as unit_of_work:
+            if sync_days is None:
+                sync_days = self._resume_days(unit_of_work.repository, user_id, now, expires_at)
             unit_of_work.repository.create_pairing_session(
                 pairing_id, user_id, expires_at, sync_days
             )
@@ -356,13 +389,25 @@ class ConnectionService:
                 raise ConnectionOperationError("配对码已过期", kind="expired")
             if status in {"waiting", "failed", "processing"} and row.expires_at <= now:
                 status = "expired"
-                message = "配对码已过期，请刷新页面重试"
+                message = "配对码已过期，请重新生成连接链接"
+            if (status == "processing" and row.processing_started_at is not None
+                    and utc(row.processing_started_at) + timedelta(seconds=self.pairing_processing_lease_seconds)
+                    <= utc(now)):
+                status, message = "waiting", "上一次验证已超时，可以重新登录"
             attempt_status = None
+            sync = None
             if row.sync_attempt_id:
                 attempt = unit_of_work.repository.sync_attempt(
-                    row.sync_attempt_id, user_id=user_id
+                    row.sync_attempt_id, user_id=row.user_id
                 )
                 attempt_status = getattr(attempt, "status", None) if attempt else None
+                if attempt is not None:
+                    counts = unit_of_work.repository.sync_chunk_counts(attempt.id, user_id=row.user_id)
+                    sync = {
+                        "status": attempt_status, "total": sum(counts.values()) or None,
+                        "completed": counts.get("succeeded", 0) + counts.get("unavailable", 0),
+                        "next_retry_at": iso_utc(attempt.next_retry_at),
+                    }
             return PairingStatus(
                 user_id=row.user_id,
                 status=status,
@@ -373,6 +418,8 @@ class ConnectionService:
                 state=("backfill_requested" if attempt_status == "queued" else "backfill_progress")
                 if row.sync_attempt_id else status,
                 sync_days=row.sync_days,
+                sync=sync,
+                server_time=utc(now),
                 progress=self.progress(row.user_id) if user_id is not None and status == "connected" else None,
             )
 
@@ -452,12 +499,14 @@ class ConnectionService:
                     kind="vendor_response",
                 )
             self._ensure_vendor_identity_available(claim.user_id, token)
-        except ConnectionOperationError as exc:
-            self._fail_pairing(claim, "Zepp 登录失败，请在官方页面重置密码后重试")
+        except ConnectionOperationError:
+            self._fail_pairing(claim, "账号验证未完成，请查看登录页提示")
             raise
         except Exception as exc:
-            error = self._provider_error(exc, fallback="Zepp 登录失败，请在官方页面重置密码后重试")
-            self._fail_pairing(claim, "Zepp 登录失败，请在官方页面重置密码后重试")
+            error = self._provider_error(exc, fallback="账号验证未完成，请查看登录页提示")
+            self._fail_pairing(claim, "暂时无法连接 Zepp，请稍后重试" if error.kind in {
+                "timeout", "network", "service",
+            } else "账号验证未完成，请查看登录页提示")
             raise error from None
 
         try:
@@ -496,10 +545,10 @@ class ConnectionService:
                     raise SourceConnectionConflict("配对声明已被接管或过期", kind="conflict")
                 unit_of_work.commit()
         except SourceConnectionConflict:
-            self._fail_pairing(claim, "Zepp 登录失败，请在官方页面重置密码后重试")
+            self._fail_pairing(claim, "连接状态已变化，请重新确认")
             raise
         except Exception as exc:
-            self._fail_pairing(claim, "Zepp 登录失败，请在官方页面重置密码后重试")
+            self._fail_pairing(claim, "未能保存连接，请重新确认")
             conflict = self._identity_conflict(exc)
             if conflict is not None:
                 raise conflict from exc
@@ -536,8 +585,10 @@ class ConnectionService:
                 expected_account_id=claim.account_id,
                 expected_fence_epoch=claim.fence_epoch,
             )
+            now = self._now()
             attempt = self._attempt(
-                repository, user_id, days=2, trigger="manual", trigger_ref=f"token-refresh-{secrets.token_hex(8)}",
+                repository, user_id, days=self._resume_days(repository, user_id, now, now),
+                trigger="manual", trigger_ref=f"token-refresh-{secrets.token_hex(8)}",
             )
             unit_of_work.commit()
         return self._attempt_id(attempt)

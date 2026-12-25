@@ -83,6 +83,38 @@ def test_commands_match_existing_manifests_and_are_bounded():
     assert any("tests/test_vitalis_skill.py" in step.command for step in clients)
 
 
+def test_backend_groups_preserve_all_files_once_and_share_the_timeout(monkeypatch):
+    from threading import Barrier
+
+    root = check.ROOT
+    prior_exclusions = {
+        "tests/test_bilingual_markdown.py", "tests/test_browser_extension.py", "tests/test_vitalis_skill.py",
+    }
+    expected = {p.relative_to(root).as_posix() for p in (root / "tests").rglob("test_*.py")
+                if not p.relative_to(root).as_posix().startswith(("tests/architecture/", "tests/e2e/"))}
+    expected -= prior_exclusions
+    included = []
+    checks = check.backend_checks()
+    for step in checks:
+        assert step.command[:len(check.PYTEST)] == check.PYTEST
+        paths = step.command[len(check.PYTEST):]
+        ignore = [root / x.split("=", 1)[1] for x in paths if x.startswith("--ignore=")]
+        for directory in (root / x for x in paths if not x.startswith("-")):
+            included.extend(p.relative_to(root).as_posix() for p in directory.rglob("test_*.py")
+                            if not any(p.is_relative_to(folder) for folder in ignore))
+    assert sorted(included) == sorted(expected)
+    assert len(checks) > 1
+    barrier = Barrier(len(checks), timeout=5)
+
+    def runner(step, *, env):
+        assert 0 < step.timeout <= 600
+        barrier.wait()
+        return 17 if step.name == checks[-1].name else 0
+
+    monkeypatch.setattr(check, "run_check", runner)
+    assert check.run_target("backend", ci=True, env={}) == 17
+
+
 def test_wheel_contents_require_source_resources_and_reject_private_data(tmp_path):
     wheel = tmp_path / "vitalis-0.1.0-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as archive:

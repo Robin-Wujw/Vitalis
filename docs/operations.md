@@ -132,9 +132,11 @@ worker 的内存上限写在 `deploy/systemd/vitalis-worker.service`（`MemoryHi
 
 ## Zepp 网页登录与重新登录
 
-API 只在本机监听，电脑和手机通过 ZeroTier 私有网络访问：`deploy/systemd/vitalis-private-proxy.socket` 只在 ZeroTier 地址的 80 端口监听（模板里的地址换成实际 ZeroTier 地址），由 `systemd-socket-proxyd` 转发到 `127.0.0.1:8000`；`VITALIS_PUBLIC_URL` 设为 `http://<ZeroTier 地址>`。ZeroTier 端到端加密，所以这条私有链路允许 HTTP；公网地址仍必须 HTTPS。`POST /api/connect/zepp/pair` 使用本人 manage scope 生成登录链接（在连着 ZeroTier 的电脑上打开），密码只经过自己的服务器一次、不保存。
+API 默认在本机监听。当前私有部署中，`deploy/systemd/vitalis-private-proxy.socket` 只在 ZeroTier 地址的 80 端口监听，由 `systemd-socket-proxyd` 转发到 `127.0.0.1:8000`。将 `VITALIS_PUBLIC_URL` 设为手机能访问的服务源地址。公网必须用 HTTPS，私有地址也优先 HTTPS；仅在受控加密网络内使用私有 IP 上的 HTTP。反向代理保留真实协议，不记录连接页查询参数或配对路径。`vitalis serve` 默认关闭访问日志。
 
-最近一次同步返回需要重新认证时，worker 每小时先用保存的 `login_token` 换新的 `app_token`；换不了（没有 `login_token`、接口拒绝或返回别的账号）就经 PushPlus 发一个 24 小时有效的重新登录链接，每天最多一次，并记一条 `credential_expired` 告警。
+使用[连接命令](zepp.md#网页登录主入口)时，管理令牌只发给 `VITALIS_API_BASE_URL`。服务器上的命令可以使用回环地址，手机扫码使用服务配置的 `VITALIS_PUBLIC_URL`，不从请求 Host 推断。普通链接由 `ZEPP_PAIRING_TTL_MINUTES` 配置，默认 10 分钟。只有本机地址时不显示手机二维码。不要把管理权限授给 Hermes。
+
+最近一次同步需要重新认证时，worker 每小时尝试用保存的登录令牌续期。超时、限流和临时服务故障留待下次检查，不提示改密码。缺少续期令牌或确认需要重新认证时，已配置的 PushPlus 每天最多发送一次 24 小时有效的重连链接，并记录 `credential_expired` 告警。自动续期的真实效果仍需在凭据自然失效时验证。
 
 ## 报告反馈链接
 

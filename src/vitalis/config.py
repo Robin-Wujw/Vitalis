@@ -56,6 +56,7 @@ class Settings:
     monthly_report_enabled: bool
     monthly_report_hour: int
     monthly_report_minute: int
+    xunji_file: str = ""
 
     def morning_wake_window(self) -> tuple[time, time]:
         """Local morning start and end of fast polling, shared by worker and alerts."""
@@ -164,6 +165,7 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
         zepp_scope=environ.get("ZEPP_SCOPE", "user.sleep user.activity user.training user.hr"),
         zepp_mock=zepp_mock,
         token_encryption_key=encryption_key,
+        xunji_file=environ.get("VITALIS_XUNJI_FILE", ""),
         pairing_ttl_minutes=integer("ZEPP_PAIRING_TTL_MINUTES", 10, 1, 1440),
         oauth_state_ttl_minutes=integer("ZEPP_OAUTH_STATE_TTL_MINUTES", 10, 1, 1440),
         pairing_processing_lease_seconds=integer(

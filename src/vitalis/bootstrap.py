@@ -211,6 +211,20 @@ def get_health_query() -> HealthQuery:
     )
 
 
+def get_xunji_review():
+    from vitalis.adapters.xunji import XunjiFiles, query_training
+    from vitalis.application.xunji import TrainingReview
+
+    def active_account(user_id):
+        with session_scope() as db:
+            repo = HealthRepository(db)
+            account = repo.source_account(user_id, "zepp", active_only=True)
+            return account.id if account and repo.source_mode(user_id) == "real" else None
+
+    return TrainingReview(XunjiFiles(settings.xunji_file), active_account,
+                          get_workout_statistics().list_workouts, query_training, settings.timezone)
+
+
 def get_workout_statistics():
     from vitalis.application.workout_statistics import WorkoutStatistics
     from vitalis.adapters.zepp.parsers.workout_extras import workout_detail_catalog

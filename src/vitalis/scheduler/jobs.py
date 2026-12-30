@@ -981,8 +981,23 @@ def dispatcher_job() -> int:
     return drained + analysis_drained + notification_drained + poll_drained
 
 
+def xunji_review_job() -> None:
+    """Run separately from delivery. Never write to either training source."""
+    from vitalis.application.xunji import XunjiError
+    from vitalis.bootstrap import get_xunji_review
+    from vitalis.time import local_today
+
+    try:
+        get_xunji_review().prepare(local_today())
+    except XunjiError as exc:
+        log.warning("Xunji comparison unavailable status=%s", exc.status)
+
+
 def start_scheduler() -> BackgroundScheduler:
     scheduler = BackgroundScheduler(timezone=settings.timezone)
+    if settings.xunji_file and not settings.zepp_mock:
+        scheduler.add_job(xunji_review_job, IntervalTrigger(minutes=5, timezone=settings.timezone),
+                          id="xunji_review", max_instances=1, coalesce=True)
     scheduler.add_job(
         nightly_sync_job,
         CronTrigger(

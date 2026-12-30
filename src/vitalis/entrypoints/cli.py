@@ -394,6 +394,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"%(prog)s {package_version}")
     subcommands = parser.add_subparsers(dest="command", required=True)
     subcommands.add_parser("api", help="Authenticated HTTP business client (vitalis api --help)")
+    xunji = subcommands.add_parser("connect-xunji", help="Verify and encrypt a read-only Xunji connection")
+    xunji.add_argument("--user", required=True)
+    xunji.add_argument("--day", type=date.fromisoformat, required=True)
     connect = subcommands.add_parser("connect-zepp", help="Open your Vitalis login page using a manage-scoped API token")
     connect.add_argument("--qr", action="store_true", help="Show a private one-time phone QR in this terminal")
     mode = connect.add_mutually_exclusive_group()
@@ -489,6 +492,14 @@ def main(argv: list[str] | None = None) -> int:
     undo_replay.add_argument("--confirm", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.command == "connect-xunji":
+            from getpass import getpass
+            from vitalis.bootstrap import get_xunji_review
+
+            key = getpass("训记 API 密钥（仅查询训练） ") if sys.stdin.isatty() else sys.stdin.readline(2050)
+            get_xunji_review().connect(args.user, key.strip(), args.day)
+            print("Xunji connected (training queries only)")
+            return 0
         if args.command == "connect-zepp":
             from vitalis.entrypoints.zepp_connect import connect_zepp
 

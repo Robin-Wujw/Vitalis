@@ -19,6 +19,7 @@ The complete service contract remains available from `GET /openapi.json`.
 | Operation | Method | Path | Required headers | Responses |
 | --- | --- | --- | --- | --- |
 | `acknowledge_event_api_intelligence_events__event_id__acknowledge_post` | POST | `/api/intelligence/events/{event_id}/acknowledge` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
+| `compare_xunji_strength` | GET | `/api/xunji/comparison` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
 | `complete_recommendation_api_intelligence_recommendations__recommendation_id__complete_post` | POST | `/api/intelligence/recommendations/{recommendation_id}/complete` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
 | `confirm_strength_workout_api_intelligence_workouts__workout_id__strength_exercises_post` | POST | `/api/intelligence/workouts/{workout_id}/strength-exercises` | - | 201, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
 | `context_api_intelligence_context_get` | GET | `/api/intelligence/context` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
@@ -135,6 +136,73 @@ None.
     "application/json": {
       "schema": {
         "$ref": "#/components/schemas/EventAcknowledgement"
+      }
+    }
+  }
+}
+```
+
+#### Response 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504
+
+- 400: Bad Request
+- 401: Unauthorized
+- 403: Forbidden
+- 404: Not Found
+- 405: Method Not Allowed
+- 409: Conflict
+- 410: Gone
+- 413: Content Too Large
+- 422: Unprocessable Content
+- 429: Too Many Requests
+- 500: Internal Server Error
+- 502: Bad Gateway
+- 503: Service Unavailable
+- 504: Gateway Timeout
+
+```json
+{
+  "content": {
+    "application/json": {
+      "schema": {
+        "$ref": "#/components/schemas/APIError"
+      }
+    }
+  }
+}
+```
+
+### compare_xunji_strength
+
+`GET /api/xunji/comparison`
+
+Compare Xunji Strength
+
+Compare a saved Zepp session to the owner's complete Xunji training for one activity day.
+
+#### Parameters
+
+| Name | In | Required | Schema (type / default / enum / constraints) | Description |
+| --- | --- | --- | --- | --- |
+| Authorization | header | no | {"default": "", "title": "Authorization", "type": "string"} |  |
+| X-User-Id | header | no | {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "X-User-Id"} |  |
+| day | query | yes | {"format": "date", "title": "Day", "type": "string"} |  |
+
+#### Request body
+
+None.
+
+#### Response 200
+
+- 200: Successful Response
+
+```json
+{
+  "content": {
+    "application/json": {
+      "schema": {
+        "additionalProperties": true,
+        "title": "Response Compare Xunji Strength",
+        "type": "object"
       }
     }
   }

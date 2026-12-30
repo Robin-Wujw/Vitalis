@@ -33,6 +33,7 @@ REPORT_KINDS = (
     "weekly-briefing", "monthly-briefing",
 )
 READ_OPERATIONS = {
+    "xunji-comparison": "xunji/comparison",
     "profile": "intelligence/profile",
     "running": "intelligence/running",
     "recovery-review": "intelligence/recovery-review",
@@ -671,7 +672,10 @@ def run(args: argparse.Namespace):
     if args.command == "job":
         return request("GET", "jobs/" + urllib.parse.quote(args.id, safe=""), token)
     if args.command == "query":
+        if args.operation == "xunji-comparison" and args.day is None:
+            raise ClientError("invalid_arguments")
         allowed = {
+            "xunji-comparison": {"day"},
             "profile": set(), "training-preferences": set(),
             "running": {"day", "include_research"},
             "recovery-review": {"day", "start", "end"},

@@ -32,7 +32,7 @@ from .routes.chart_inputs import router as chart_inputs_router
 from .routes.workout_statistics import router as workout_statistics_router
 from .routes.health_analytics import router as health_analytics_router
 from .routes.vendor import router as vendor_router
-from .routes import zepp_device
+from .routes import xunji, zepp_device
 
 log = logging.getLogger("vitalis.entrypoints.api")
 
@@ -47,6 +47,7 @@ api.include_router(coach_router)
 api.include_router(connect_router)
 api.include_router(zepp_pairing_router)
 api.include_router(zepp_device.router)
+api.include_router(xunji.router)
 api.include_router(health_router)
 api.include_router(intelligence_router)
 api.include_router(product_router)
@@ -102,7 +103,7 @@ def create_app() -> FastAPI:
                         www_authenticate=response.headers.get("WWW-Authenticate") == "Bearer",
                     )
                 response.headers.update(kept)
-        if request.url.path.startswith("/api/connect/zepp/"):
+        if request.url.path.startswith(("/api/connect/zepp/", "/api/xunji/")):
             response.headers["Cache-Control"] = "no-store, max-age=0"
             response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Request-ID"] = request_id

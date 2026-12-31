@@ -16,9 +16,30 @@ from .parser import ZeppParser
 
 def _summary(row):
     return (
-        row.get("vendor_reported_sets"), row.get("elapsed_time_seconds"),
+        row.get("started_at"), row.get("ended_at"), row.get("vendor_reported_sets"), row.get("elapsed_time_seconds"),
         [s.get("vendor_fields") for s in (row.get("vendor_sets") or [])],
     )
+
+
+def _detail_is_stale(row):
+    # Summary and detail chunks commit separately. A new summary can coexist
+    # with yesterday's non-empty groups until the detail endpoint catches up.
+    sets = row["strength_details"]["strength_sets"]
+    expected = row.get("vendor_reported_sets")
+    if not sets or (expected is not None and len(sets) != expected):
+        return True
+    groups = row.get("vendor_sets") or []
+    if len(groups) != len(sets):
+        return False
+    for index, (group, detail) in enumerate(zip(groups, sets, strict=True)):
+        if (detail.get("source") != "lap_62" or group.get("index") != index
+                or detail.get("order") != index + 1):
+            continue
+        fields = group.get("vendor_fields") or {}
+        for key, name in (("actionType", "vendor_exercise_code"), ("count", "repetitions")):
+            if fields.get(key) and fields[key] != detail.get(name):
+                return True
+    return False
 
 
 def _changes(review, user, day, incoming):
@@ -30,8 +51,7 @@ def _changes(review, user, day, incoming):
     changes = []
     for wid, summary in sorted(incoming.items()):
         item = saved.get(wid)
-        if (not item or _summary(item) != summary or not item["detail_available"]
-                or not item["strength_details"]["strength_sets"]):
+        if not item or _summary(item) != summary or not item["detail_available"] or _detail_is_stale(item):
             changes.append((wid, summary))
     return changes
 

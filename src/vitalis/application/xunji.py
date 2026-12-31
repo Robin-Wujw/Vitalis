@@ -213,13 +213,14 @@ class TrainingReview:
             movements = cached["movements"]
             partial = cached["truncated"] or cached["count"] == 1 and not any(m["sets"] for m in movements)
             if partial or cached["count"] > 1:
-                cached["marker"] = marker
-                self.files.save_cache(binding, cached)
-                return True if background else {**result, "state": "partial" if partial else "ambiguous"}
-            directory = self._directory(binding, day, rules)
-            self._check_owner(binding, user)
-            crosswalk = {entry["code"]: entry for entry in directory.pop("entries")}
-            if not cached["count"]:
+                # Local rest designations do not depend on a successful vendor lookup.
+                entries = build_crosswalk(self.zepp, [], [], rules, day=day.isoformat())
+            else:
+                directory = self._directory(binding, day, rules)
+                self._check_owner(binding, user)
+                entries = directory.pop("entries")
+            crosswalk = {entry["code"]: entry for entry in entries}
+            if not partial and not cached["count"]:
                 cached["preview"] = preview_day(day, workouts, {**cached, "sessions": []}, crosswalk, zone=self.zone)
             if cached["marker"] != marker:
                 cached["marker"] = marker
@@ -234,6 +235,8 @@ class TrainingReview:
             ]
             sets = [s for s in sets if not is_rest_interval(s, crosswalk)]
             result["watch"]["sets"] = len(sets)
+        if partial or cached["count"] > 1:
+            return {**result, "state": "partial" if partial else "ambiguous"}
         unresolved = {}
         for item in sets:
             code = item.get("vendor_exercise_code")

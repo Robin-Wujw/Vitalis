@@ -12,6 +12,9 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+# The dispatcher and workout poll start on separate threads. Finish loading
+# Zepp's package resources on the main thread before either job can run.
+from vitalis.adapters.zepp.workout_poll import poll_strength
 from vitalis.config import settings
 from vitalis.application.delivery_policy import EVENING_SCHEDULE
 
@@ -982,7 +985,6 @@ def dispatcher_job() -> int:
 
 
 def workout_poll_job() -> None:
-    from vitalis.adapters.zepp.workout_poll import poll_strength
     from vitalis.bootstrap import get_connector, get_xunji_review
 
     try:

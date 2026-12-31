@@ -168,6 +168,13 @@ def test_rest_rule_keeps_provenance_but_never_counts_as_a_set(mapping):
         {"order": 1, "name": "组间行走", "code": 108, "duration_seconds": 40}]
     assert len(response["order_candidates"]["blocks"]) == 2
     assert service.mappings("a", DAY, keyword="组间行走")["entries"][0]["match"] == "rest"
+    binding = service.files.binding()
+    cache = service.files.cache(binding, DAY)
+    for status, change in [("ambiguous", {"count": 2}), ("partial", {"truncated": True})]:
+        service.files.save_cache(binding, {**cache, **change})
+        partial = service.compare("a", DAY)
+        assert partial["state"] == status and partial["watch"] == response["watch"]
+    service.files.save_cache(binding, cache)
     for invalid in (dict(rule, xunji_name="练习丙"), dict(rule, code=901, zepp_name="练习甲"),
                     dict(rule, rest_only=False)):
         with pytest.raises(XunjiError):

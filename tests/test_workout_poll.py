@@ -1,4 +1,6 @@
 """Only an opted-in binding can probe Zepp, and only changes queue work."""
+import subprocess
+import sys
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -13,6 +15,26 @@ from vitalis.scheduler import jobs
 DAY = date(2026, 7, 2)
 NOW = datetime(2026, 7, 1, 16, 7, tzinfo=UTC)
 ZONE = "Asia/Shanghai"
+
+
+def test_fresh_worker_loads_zepp_before_immediate_jobs_share_the_import_lock():
+    # Running this in pytest itself would hide the race behind its import cache.
+    program = """
+import sys
+from vitalis.entrypoints import worker
+from vitalis.scheduler import jobs
+jobs.settings.zepp_mock = False
+jobs.settings.xunji_file = "/fake/private"
+jobs.settings.xunji_auto_refresh = True
+def check_before_threads(self):
+    assert self.get_job('workout_poll') and self.get_job('sync_dispatcher')
+    assert 'vitalis.adapters.zepp.workout_poll' in sys.modules
+    assert 'vitalis.adapters.zepp.parser' in sys.modules
+    assert hasattr(sys.modules['vitalis.adapters.zepp.parser'], 'WorkoutDetailLimitError')
+jobs.BackgroundScheduler.start = check_before_threads
+worker.start_scheduler()
+"""
+    subprocess.run([sys.executable, "-B", "-c", program], check=True, timeout=45)
 
 
 class Cloud:
@@ -51,7 +73,7 @@ def item(minutes=1, sport=52):
 
 @pytest.fixture()
 def job(monkeypatch, request):
-    owner = "poll-" + request.node.name[:43]
+    owner = "poll-" + request.node.name[-52:]
     with session_scope() as db:
         repo = HealthRepository(db)
         repo.upsert_user(owner)
@@ -107,6 +129,33 @@ def test_yesterdays_changed_action_is_found_across_midnight(job):
     with session_scope() as db:
         attempt, = HealthRepository(db).sync_attempts(owner, "zepp")
         assert attempt.window_start.replace(tzinfo=UTC) == datetime(2026, 6, 30, 16, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("older", [[], [{"order": 1, "vendor_exercise_code": 66, "repetitions": 8}],
+                                   [{"order": 1, "vendor_exercise_code": 3, "repetitions": 9}]])
+def test_changed_summary_does_not_hide_old_nonempty_detail(job, older):
+    from vitalis.adapters.zepp.parser import ZeppParser
+
+    review, cloud, connector, saved, _ = job
+    cloud.items = [item()]
+    workout, = ZeppParser().parse_sport_history({"data": {"items": cloud.items}}, sport_hint="run")
+    sets = [dict(x, source="lap_62") for x in older] or [
+        {"order": 1, "source": "lap_62"}, {"order": 2, "source": "lap_62"}]
+    saved.append({**workout.model_dump(mode="json"), "detail_available": True,
+                  "strength_details": {"strength_sets": sets}})
+    assert poll_strength(review, connector, NOW) == 1
+
+
+def test_late_end_time_only_refreshes_the_same_workout(job):
+    from vitalis.adapters.zepp.parser import ZeppParser
+
+    review, cloud, connector, saved, _ = job
+    cloud.items = [item()]
+    workout, = ZeppParser().parse_sport_history({"data": {"items": cloud.items}}, sport_hint="run")
+    assert workout.ended_at is not None
+    saved.append({**workout.model_dump(mode="json"), "ended_at": None, "detail_available": True,
+                  "strength_details": {"strength_sets": [{"order": 1}]}})
+    assert poll_strength(review, connector, NOW) == 1
 
 
 def test_rotation_while_network_in_flight_discards_observation(job):

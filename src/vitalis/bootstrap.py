@@ -212,7 +212,8 @@ def get_health_query() -> HealthQuery:
 
 
 def get_xunji_review():
-    from vitalis.adapters.xunji import XunjiFiles, query_training
+    from vitalis.adapters.xunji import XunjiFiles, query_movements, query_training
+    from vitalis.adapters.zepp.catalog import LAP_62_NAMESPACE
     from vitalis.application.xunji import TrainingReview
 
     def active_account(user_id):
@@ -221,8 +222,13 @@ def get_xunji_review():
             account = repo.source_account(user_id, "zepp", active_only=True)
             return account.id if account and repo.source_mode(user_id) == "real" else None
 
+    catalog = load_catalog()
+    zepp = {code: (entry.labels["zh-CN"], entry.canonical_exercise_id)
+            for (namespace, code), entry in catalog.entries.items()
+            if namespace == LAP_62_NAMESPACE and entry.verification == "verified"}
     return TrainingReview(XunjiFiles(settings.xunji_file), active_account,
-                          get_workout_statistics().list_workouts, query_training, settings.timezone)
+                          get_workout_statistics().list_workouts, query_training, settings.timezone,
+                          movements=query_movements, zepp=zepp, revision=catalog.catalog_revision)
 
 
 def get_workout_statistics():

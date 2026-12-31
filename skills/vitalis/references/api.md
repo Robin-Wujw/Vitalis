@@ -102,6 +102,7 @@ The complete service contract remains available from `GET /openapi.json`.
 | `training_preferences_api_intelligence_training_preferences_get` | GET | `/api/intelligence/training-preferences` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
 | `training_responses_api_intelligence_training_responses_get` | GET | `/api/intelligence/training-responses` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
 | `trends_api_intelligence_trends_get` | GET | `/api/intelligence/trends` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
+| `xunji_exercise_mappings` | GET | `/api/xunji/mappings` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
 | `zepp_connection_progress_api_connect_zepp_progress_get` | GET | `/api/connect/zepp/progress` | - | 200, 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504 |
 
 Read requests do not start a sync or analysis job.
@@ -5789,6 +5790,74 @@ None.
     "application/json": {
       "schema": {
         "$ref": "#/components/schemas/TrendResponse"
+      }
+    }
+  }
+}
+```
+
+#### Response 400, 401, 403, 404, 405, 409, 410, 413, 422, 429, 500, 502, 503, 504
+
+- 400: Bad Request
+- 401: Unauthorized
+- 403: Forbidden
+- 404: Not Found
+- 405: Method Not Allowed
+- 409: Conflict
+- 410: Gone
+- 413: Content Too Large
+- 422: Unprocessable Content
+- 429: Too Many Requests
+- 500: Internal Server Error
+- 502: Bad Gateway
+- 503: Service Unavailable
+- 504: Gateway Timeout
+
+```json
+{
+  "content": {
+    "application/json": {
+      "schema": {
+        "$ref": "#/components/schemas/APIError"
+      }
+    }
+  }
+}
+```
+
+### xunji_exercise_mappings
+
+`GET /api/xunji/mappings`
+
+Xunji Exercise Mappings
+
+Find Zepp codes, Vitalis variants and official Xunji names for the connected owner.
+
+#### Parameters
+
+| Name | In | Required | Schema (type / default / enum / constraints) | Description |
+| --- | --- | --- | --- | --- |
+| Authorization | header | no | {"default": "", "title": "Authorization", "type": "string"} |  |
+| X-User-Id | header | no | {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "X-User-Id"} |  |
+| day | query | yes | {"format": "date", "title": "Day", "type": "string"} |  |
+| keyword | query | no | {"default": "", "maxLength": 128, "title": "Keyword", "type": "string"} |  |
+
+#### Request body
+
+None.
+
+#### Response 200
+
+- 200: Successful Response
+
+```json
+{
+  "content": {
+    "application/json": {
+      "schema": {
+        "additionalProperties": true,
+        "title": "Response Xunji Exercise Mappings",
+        "type": "object"
       }
     }
   }

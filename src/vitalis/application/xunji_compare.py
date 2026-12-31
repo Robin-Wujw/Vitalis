@@ -58,6 +58,7 @@ def _xunji_sets(movements):
             result.append({
                 "order": len(result) + 1,
                 "name": _text(movement.get("name")),
+                "type": _text(movement.get("type")),
                 "weight": _number(item.get("weight")),
                 "unit": _text(item.get("unit")),
                 # The v3 training schema supplies no load basis.
@@ -68,8 +69,13 @@ def _xunji_sets(movements):
     return result
 
 
-def _kg(item):
+def _mass_unit(item):
     unit = (item["unit"] or "").lower()
+    return "lb" if unit == "lbs" else unit
+
+
+def _kg(item):
+    unit = _mass_unit(item)
     if item["weight"] is None or unit not in ("kg", "lb"):
         return None
     # Round only conversion noise. The original number and unit remain visible.
@@ -143,7 +149,7 @@ def _compare_values(left, right, notes):
         uncertain = True
     else:
         notes.append("仅核对记录值，负重口径未核实")
-        if left["unit"].lower() != right["unit"].lower():
+        if _mass_unit(left) != _mass_unit(right):
             notes.append("已将磅换算为千克对照")
         if watch_kg != xunji_kg:
             notes.append("重量记录值不同")
@@ -153,7 +159,42 @@ def _compare_values(left, right, notes):
     return "uncertain" if uncertain else "same"
 
 
-def compare_strength(watch_sets: list[dict], movements: list[dict]) -> dict:
+def _mapped_pairs(watch_sets, watch, xunji, crosswalk):
+    """Pair by verified code and unique target first, then by set position within an exercise."""
+    left, right = defaultdict(list), defaultdict(list)
+    links = {}
+    for i, (raw, item) in enumerate(zip(watch_sets, watch, strict=True)):
+        code = raw.get("vendor_exercise_code")
+        if raw.get("source") != "lap_62" or type(code) is not int:
+            continue
+        entry = crosswalk.get(code)
+        if entry and entry["zepp_name"] == item["name"]:
+            links[i] = entry
+            if entry.get("zero_is_bodyweight") and item["weight"] == 0 and item["basis"] is None:
+                item["basis"] = "bodyweight"
+            if entry["xunji_name"]:
+                left[(entry["xunji_name"], entry.get("xunji_type"))].append(i)
+    categorized = {name for name, category in left if category}
+    for j, item in enumerate(xunji):
+        if item["done"] is True and item["name"]:
+            name = item["name"]
+            right[(name, item["type"] if name in categorized else None)].append(j)
+    pairs = {}
+    ambiguous = set()
+    for key in left.keys() & right.keys():
+        name, _ = key
+        a, b = left[key], right[key]
+        if len(a) == len(b):
+            pairs.update(zip(a, b, strict=True))
+            continue
+        # With a missing or extra set, avoid shifting every subsequent comparison.
+        selected, _, _ = _align([dict(watch[i], name=name) for i in a], [xunji[j] for j in b])
+        pairs.update((a[i], b[j]) for i, j in selected.items())
+        ambiguous.update([name, watch[a[0]]["name"]])
+    return pairs, links, ambiguous
+
+
+def compare_strength(watch_sets: list[dict], movements: list[dict], *, crosswalk=None) -> dict:
     """Compare observed set values for one selected workout on each side.
 
     Name equality suggests candidates only. Matching numbers do not confirm
@@ -161,16 +202,26 @@ def compare_strength(watch_sets: list[dict], movements: list[dict]) -> dict:
     """
     watch = [_watch_set(item, i) for i, item in enumerate(watch_sets, 1)]
     xunji = _xunji_sets(movements)
-    pairs, repeated, ambiguous = _align(watch, xunji)
+    links = {}
+    if crosswalk is None:
+        pairs, repeated, ambiguous = _align(watch, xunji)
+    else:
+        pairs, links, ambiguous = _mapped_pairs(watch_sets, watch, xunji, crosswalk)
+        repeated = set()
     rows = []
 
-    def add_row(left, right):
+    def add_row(left, right, mapping=None):
         notes = []
         item = left or right
         if left and left["name"]:
             notes.append("手表动作名为厂商参考")
+        if mapping and mapping["match"] in ("personal", "session"):
+            notes.append("按本人指定的动作对应关系核对")
+        elif mapping and mapping["match"] == "alias":
+            notes.append("按已核对的动作别名对应")
         if left and left["basis"] == "bodyweight":
-            notes.append("手表标注自重，额外负重未知")
+            notes.append("按本人指定的自重规则核对" if mapping and mapping.get("zero_is_bodyweight")
+                         else "手表标注自重，额外负重未知")
         if not item["name"]:
             notes.append("动作名缺失")
         if right and right["done"] is False:
@@ -186,14 +237,18 @@ def compare_strength(watch_sets: list[dict], movements: list[dict]) -> dict:
                 status = _compare_values(left, right, notes)
             else:
                 status = "watch_only" if left else "xunji_only"
-                if item["name"] in ambiguous:
+                if mapping and mapping["match"] == "ambiguous":
+                    notes.append("动作对应关系存在冲突")
+                elif item["name"] in ambiguous:
                     notes.append("同名多组，无法唯一配对")
+                elif crosswalk is not None:
+                    notes.append("没有可配对的动作或已完成组")
                 elif item["name"]:
                     notes.append("未找到可配对的同名组")
-        rows.append({"watch": left, "xunji": right, "status": status, "notes": notes})
+        rows.append({"watch": left, "xunji": right, "status": status, "notes": notes, "mapping": mapping})
 
     for i, left in enumerate(watch):
-        add_row(left, xunji[pairs[i]] if i in pairs else None)
+        add_row(left, xunji[pairs[i]] if i in pairs else None, links.get(i))
     used = set(pairs.values())
     for j, right in enumerate(xunji):
         if j not in used:
@@ -204,6 +259,7 @@ def compare_strength(watch_sets: list[dict], movements: list[dict]) -> dict:
     summary = {
         "watch_sets": len(watch), "xunji_sets": len(xunji), "completed": completed,
         "paired": len(pairs),
+        "direct_name_pairs": sum(watch[i]["name"] == xunji[j]["name"] for i, j in pairs.items()),
         "coverage": {
             "watch_paired": len(pairs) / len(watch) if watch else None,
             "xunji_completed_paired": len(pairs) / completed if completed else None,

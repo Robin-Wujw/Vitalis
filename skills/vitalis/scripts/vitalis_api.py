@@ -34,6 +34,7 @@ REPORT_KINDS = (
 )
 READ_OPERATIONS = {
     "xunji-comparison": "xunji/comparison",
+    "xunji-mappings": "xunji/mappings",
     "profile": "intelligence/profile",
     "running": "intelligence/running",
     "recovery-review": "intelligence/recovery-review",
@@ -529,6 +530,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     query = commands.add_parser("query")
     query.add_argument("operation", choices=tuple(READ_OPERATIONS))
     query.add_argument("--day", type=iso_date)
+    query.add_argument("--keyword", type=lambda value: bounded_text(value, 128))
     query.add_argument("--include-research", action="store_true")
     query.add_argument("--start", type=iso_date)
     query.add_argument("--end", type=iso_date)
@@ -672,10 +674,11 @@ def run(args: argparse.Namespace):
     if args.command == "job":
         return request("GET", "jobs/" + urllib.parse.quote(args.id, safe=""), token)
     if args.command == "query":
-        if args.operation == "xunji-comparison" and args.day is None:
+        if args.operation in ("xunji-comparison", "xunji-mappings") and args.day is None:
             raise ClientError("invalid_arguments")
         allowed = {
             "xunji-comparison": {"day"},
+            "xunji-mappings": {"day", "keyword"},
             "profile": set(), "training-preferences": set(),
             "running": {"day", "include_research"},
             "recovery-review": {"day", "start", "end"},
@@ -694,7 +697,7 @@ def run(args: argparse.Namespace):
         }[args.operation]
         supplied = {
             "day": args.day, "start": args.start, "end": args.end,
-            "event_type": args.event_type, "limit": args.limit,
+            "event_type": args.event_type, "limit": args.limit, "keyword": args.keyword,
         }
         if args.include_research and args.operation != "running":
             raise ClientError("invalid_arguments")

@@ -397,6 +397,8 @@ def main(argv: list[str] | None = None) -> int:
     xunji = subcommands.add_parser("connect-xunji", help="Verify and encrypt a read-only Xunji connection")
     xunji.add_argument("--user", required=True)
     xunji.add_argument("--day", type=date.fromisoformat, required=True)
+    mappings = subcommands.add_parser("map-xunji", help="Apply owner-approved movement assignments from JSON stdin")
+    mappings.add_argument("--user", required=True)
     connect = subcommands.add_parser("connect-zepp", help="Open your Vitalis login page using a manage-scoped API token")
     connect.add_argument("--qr", action="store_true", help="Show a private one-time phone QR in this terminal")
     mode = connect.add_mutually_exclusive_group()
@@ -492,6 +494,16 @@ def main(argv: list[str] | None = None) -> int:
     undo_replay.add_argument("--confirm", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.command == "map-xunji":
+            from vitalis.bootstrap import get_xunji_review
+
+            try:
+                rules = json.load(sys.stdin)
+            except (ValueError, RecursionError):
+                raise ValueError("请通过标准输入提供 JSON 动作映射列表") from None
+            count = get_xunji_review().assign(args.user, rules)
+            print(f"Personal mappings: {count}")
+            return 0
         if args.command == "connect-xunji":
             from getpass import getpass
             from vitalis.bootstrap import get_xunji_review

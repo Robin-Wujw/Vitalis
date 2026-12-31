@@ -1,4 +1,4 @@
-"""The Xunji transport has one fixed destination and one read-only operation."""
+"""Only the two fixed Xunji training and movement catalog reads are supported."""
 import json
 import os
 from contextlib import contextmanager
@@ -18,13 +18,15 @@ def _records(value):
     return isinstance(value, list) and all(isinstance(item, dict) for item in value)
 
 
-def query_training(key: str, day: date, *, transport=None) -> dict:
+def _read_training(key: str, day: date | None, transport) -> dict:
+    catalog = day is None
     try:
         with httpx.Client(transport=transport, trust_env=False, follow_redirects=False, timeout=12) as client:
             response = client.post(
-                "https://trains.xunjiapp.cn/open/v3/train/query",
+                "https://trains.xunjiapp.cn/open/v3/train/movements" if catalog
+                else "https://trains.xunjiapp.cn/open/v3/train/query",
                 headers={"Authorization": f"Bearer {key}", "Accept-Encoding": "gzip"},
-                json={"datestr": day.isoformat(), "include_full_data": True},
+                json={} if catalog else {"datestr": day.isoformat(), "include_full_data": True},
             )
         if response.status_code in (401, 403):
             raise XunjiError(403)
@@ -38,10 +40,29 @@ def query_training(key: str, day: date, *, transport=None) -> dict:
         reply = response.json()
     except (httpx.HTTPError, ValueError, RecursionError):
         raise XunjiError(502) from None
-    if not isinstance(reply, dict) or reply.get("success") is not True:
+    if (not isinstance(reply, dict) or reply.get("success") is not True
+            or not isinstance(reply.get("res"), dict)):
         raise XunjiError(502)
-    data = reply.get("res")
-    if (not isinstance(data, dict) or data.get("datestr") != day.isoformat()
+    return reply["res"]
+
+
+def query_movements(key: str, *, transport=None) -> dict:
+    data = _read_training(key, None, transport)
+    if not data.get("movements") or data.get("truncated"):
+        raise XunjiError(502)
+    result = {"version": data.get("version")}
+    for field in ("movements", "custom_movements"):
+        values = data.get(field)
+        if not _records(values) or any(not isinstance(m.get("name"), str) or not m["name"].strip() for m in values):
+            raise XunjiError(502)
+        result[field] = [{"name": m["name"].strip(), **({"type": m["type"]} if isinstance(m.get("type"), str) else {})}
+                         for m in values]
+    return result
+
+
+def query_training(key: str, day: date, *, transport=None) -> dict:
+    data = _read_training(key, day, transport)
+    if (data.get("datestr") != day.isoformat()
             or data.get("include_full_data") is not True or not _records(data.get("trains"))
             or not isinstance(data.get("truncated"), bool) or len(data["trains"]) > 6):
         raise XunjiError(502)
@@ -68,7 +89,7 @@ class XunjiFiles:
             raise XunjiError(503)
         with _PROCESS_LOCK:
             try:
-                with self.path.with_suffix(".lock").open("a+b") as lock:
+                with self.path.with_name(self.path.name + ".lock").open("a+b") as lock:
                     if os.name == "posix":
                         import fcntl
                         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -96,13 +117,33 @@ class XunjiFiles:
 
     def save_cache(self, binding, snapshot):
         target = self._slot(date.fromisoformat(snapshot["day"]))
-        data = json.dumps({"account": binding["account"], "snapshot": snapshot})
-        with NamedTemporaryFile(dir=target.parent, delete=False) as temp:
-            temp.write(encrypt_token(data).encode("ascii"))
+        self._write(target, {"account": binding["account"], "snapshot": snapshot})
+
+    def _write(self, target, value):
+        data = encrypt_token(json.dumps(value)).encode("ascii")
+        temp_path = None
         try:
-            os.replace(temp.name, target)
+            with NamedTemporaryFile(dir=target.parent, delete=False) as temp:
+                temp_path = Path(temp.name)
+                temp.write(data)
+            os.replace(temp_path, target)
         finally:
-            Path(temp.name).unlink(missing_ok=True)
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
+    def mapping_data(self, binding, kind):
+        target = self.path.with_name(f"{self.path.name}.{kind}")
+        if not target.exists():
+            return None
+        record = self._read(target)
+        if (record["user"], record["account"], record["kind"]) != (binding["user"], binding["account"], kind):
+            raise XunjiError(404)
+        return record["data"]
+
+    def save_mapping_data(self, binding, kind, data):
+        self._write(self.path.with_name(f"{self.path.name}.{kind}"), {
+            "user": binding["user"], "account": binding["account"], "kind": kind, "data": data,
+        })
 
     def cache(self, binding, day):
         slot = self._slot(day)

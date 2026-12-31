@@ -1,8 +1,11 @@
 """Private, single-day, read-only comparison. No training is imported into health facts."""
 import hashlib
 import json
+from collections import Counter
 from datetime import UTC, date, datetime
 
+from .exercise_crosswalk import build_crosswalk
+from .xunji_backfill import preview_day, watch_times
 from .xunji_compare import compare_strength, order_candidates
 
 
@@ -13,8 +16,8 @@ class XunjiError(RuntimeError):
         super().__init__({
             403: "请检查训记密钥、会员状态及开放权限",
             404: "此用户未连接训记或 Zepp 绑定已改变",
-            409: "已有训记连接，未覆盖",
-            422: "请检查日期与密钥格式",
+            409: "训记连接或动作映射冲突，未覆盖",
+            422: "请检查日期、密钥或动作映射格式",
             429: "训记查询限频，请稍后再试",
             502: "训记查询失败或返回数据不完整",
             503: "请检查训记连接配置和加密环境",
@@ -29,12 +32,13 @@ def _snapshot(data, day, marker):
               "fetched_at": datetime.now(UTC).isoformat(), "movements": []}
     if len(trains) == 1:
         train = trains[0]
-        result["started_at"] = train.get("started_at")
+        result["started_at"] = train.get("started_at", train.get("start"))
+        result["ended_at"] = train.get("ended_at", train.get("end"))
         clipped |= bool(train.get("truncated"))
         for movement in train["movements"]:
             clipped |= bool(movement.get("truncated"))
             result["movements"].append({
-                "name": movement.get("name"),
+                "name": movement.get("name"), "type": movement.get("type"),
                 "sets": [{k: item.get(k) for k in ("done", "reps", "weight", "unit")}
                          for item in movement["sets"]],
             })
@@ -43,12 +47,79 @@ def _snapshot(data, day, marker):
 
 
 class TrainingReview:
-    def __init__(self, files, account_for, workouts, query, zone):
+    def __init__(self, files, account_for, workouts, query, zone, *, movements, zepp, revision):
         self.files = files
         self.account_for = account_for
         self.workouts = workouts
         self.query = query
         self.zone = zone
+        self.movements = movements
+        self.zepp = zepp
+        self.revision = revision
+
+    def _check_owner(self, binding, user):
+        if not user or user != binding["user"] or binding["account"] != self.account_for(user):
+            raise XunjiError(404)
+
+    def _directory(self, binding, day, rules):
+        catalog = self.files.mapping_data(binding, "catalog")
+        if not catalog or (datetime.now(UTC) - datetime.fromisoformat(catalog["fetched_at"])).total_seconds() >= 30:
+            catalog = {**self.movements(binding["key"]), "fetched_at": datetime.now(UTC).isoformat()}
+            self.files.save_mapping_data(binding, "catalog", catalog)
+        entries = build_crosswalk(self.zepp, catalog["movements"], catalog["custom_movements"], rules,
+                                  day=day.isoformat())
+        counts = Counter(entry["match"] for entry in entries)
+        matched = sum(entry["xunji_name"] is not None for entry in entries)
+        return {
+            "revision": self.revision, "xunji_version": catalog.get("version"),
+            "fetched_at": catalog["fetched_at"], "activity_day": day.isoformat(),
+            "zepp_count": len(entries), "xunji_count": len(catalog["movements"]),
+            "matched": matched, "by_match": dict(counts),
+            "coverage": matched / len(entries) if entries else None, "entries": entries,
+        }
+
+    def mappings(self, user: str, day: date, *, keyword: str = "") -> dict:
+        with self.files.lock():
+            binding = self.files.binding()
+            self._check_owner(binding, user)
+            result = self._directory(binding, day, self.files.mapping_data(binding, "rules") or [])
+            self._check_owner(binding, user)
+        term = keyword.strip().casefold()
+        if term:
+            result["entries"] = [
+                row for row in result["entries"]
+                if str(row["code"]) == term or any(term in (row[k] or "").casefold()
+                    for k in ("zepp_name", "xunji_name", "vitalis_id", "canonical_id"))
+            ]
+        return result
+
+    def assign(self, user: str, rules: list[dict]) -> int:
+        """Explicit owner-approved assignments only. Never learn from a workout's set order."""
+        if not isinstance(rules, list) or not rules or len(rules) > len(self.zepp):
+            raise XunjiError(422)
+        pending = {}
+        required = {"code", "zepp_name", "xunji_name"}
+        for rule in rules:
+            if (not isinstance(rule, dict) or not required <= rule.keys() <= required | {"xunji_type", "zero_is_bodyweight"}
+                    or "zero_is_bodyweight" in rule and type(rule["zero_is_bodyweight"]) is not bool
+                    or type(rule["code"]) is not int or rule["code"] in pending
+                    or any(not isinstance(rule[k], str) or not rule[k] or rule[k].strip() != rule[k]
+                           for k in rule.keys() & {"zepp_name", "xunji_name", "xunji_type"})):
+                raise XunjiError(422)
+            pending[rule["code"]] = rule
+        with self.files.lock():
+            binding = self.files.binding()
+            self._check_owner(binding, user)
+            old = self.files.mapping_data(binding, "rules") or []
+            merged = {r["code"]: r for r in old} | pending
+            day = datetime.now(UTC).date()
+            directory = self._directory(binding, day, list(merged.values()))
+            accepted = {row["code"] for row in directory["entries"] if row["match"] == "personal"}
+            if accepted != set(merged):
+                raise XunjiError(409)
+            self._check_owner(binding, user)
+            self.files.save_mapping_data(binding, "rules", list(merged.values()))
+            return len(merged)
 
     def connect(self, user, key, day):
         if not key or len(key) > 2048 or not key.isascii() or not key.isprintable() or " " in key:
@@ -78,8 +149,7 @@ class TrainingReview:
             binding = self.files.binding()
             if background:
                 user = binding["user"]
-            if (not user or user != binding["user"] or binding["account"] != self.account_for(user)):
-                raise XunjiError(404)
+            self._check_owner(binding, user)
             page = self.workouts(user, start=day, end=day, timezone_name=self.zone, family="strength",
                                  source="zepp", include_strength_details=True, limit=20)
             workouts = page["workouts"]
@@ -96,7 +166,8 @@ class TrainingReview:
             workout = workouts[0]
             details = workout["strength_details"]
             sets = details["strength_sets"]
-            result["watch"].update(started_at=workout.get("started_at"), fetched_at=details.get("fetched_at"),
+            result["watch"].update(started_at=workout.get("started_at"), ended_at=workout.get("ended_at"),
+                                   fetched_at=details.get("fetched_at"),
                                    sets=len(sets))
             if not sets:
                 return False if background else {**result, "state": "partial"}
@@ -111,18 +182,32 @@ class TrainingReview:
                 data = self.query(binding["key"], day)
                 cached = _snapshot(data, day, marker)
                 self.files.save_cache(binding, cached)
-            if binding["account"] != self.account_for(user):
-                raise XunjiError(404)
+            self._check_owner(binding, user)
             if background:
                 return True
-        result["xunji"] = {"source": "xunji", **{k: cached.get(k) for k in (
-            "count", "truncated", "started_at", "fetched_at")}}
-        if cached["truncated"]:
-            return {**result, "state": "partial"}
-        if cached["count"] != 1:
-            return {**result, "state": "ambiguous" if cached["count"] else "no_data"}
-        movements = cached["movements"]
-        if not movements or not any(m["sets"] for m in movements):
-            return {**result, "state": "partial"}
-        return {**result, "state": "ready", **compare_strength(sets, movements),
+            result["xunji"] = {"source": "xunji", **{k: cached.get(k) for k in (
+                "count", "truncated", "started_at", "ended_at", "fetched_at")}}
+            watch = watch_times(workout, day, self.zone)
+            first, last = cached.get("started_at"), cached.get("ended_at")
+            if (watch and type(first) is int and type(last) is int and 10**12 <= first < last < 10**13):
+                result["time_comparison"] = {
+                    "unit": "ms", "watch_elapsed": watch["end"] - watch["start"],
+                    "xunji_elapsed": last - first, "xunji_minus_watch_start": first - watch["start"],
+                    "xunji_minus_watch_end": last - watch["end"],
+                }
+            if cached["truncated"]:
+                return {**result, "state": "partial"}
+            if cached["count"] > 1:
+                return {**result, "state": "ambiguous"}
+            movements = cached["movements"]
+            if cached["count"] == 1 and not any(m["sets"] for m in movements):
+                return {**result, "state": "partial"}
+            directory = self._directory(binding, day, self.files.mapping_data(binding, "rules") or [])
+            self._check_owner(binding, user)
+        crosswalk = {entry["code"]: entry for entry in directory.pop("entries")}
+        if not cached["count"]:
+            preview = preview_day(day, workouts, {**cached, "sessions": []}, crosswalk, zone=self.zone)
+            return {**result, "state": "no_data", "mapping": directory, "preview": preview}
+        return {**result, "state": "ready", "mapping": directory,
+                **compare_strength(sets, movements, crosswalk=crosswalk),
                 "order_candidates": order_candidates(sets, movements)}

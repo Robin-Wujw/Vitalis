@@ -22,6 +22,14 @@ def movement(*sets, name="杠铃卧推"):
     return {"name": name, "sets": list(sets)}
 
 
+def test_xunji_plural_pounds_are_the_same_unit_without_mutating_source():
+    result = compare_strength([watch(unit="lb")], [movement(recorded(unit="lbs"))])
+    assert result["summary"]["same"] == 1
+    row, = result["rows"]
+    assert row["xunji"]["unit"] == "lbs"
+    assert not any("换算" in message for message in row["notes"])
+
+
 def test_compare_by_name_not_position_and_keep_vendor_attribution():
     sets = [
         watch(order=2, source="lap_62", limitations=["exercise_name_reference_mapping"]),

@@ -13,7 +13,8 @@ DAY = date(2026, 4, 1)
 KEY = "synthetic-key-only"
 MOVEMENT = {"name": "卧推", "sets": [{"weight": "35.5", "unit": "kg", "reps": "8", "done": True}]}
 SESSION = {"datestr": DAY.isoformat(), "movements": [MOVEMENT], "note": "private", "localid": "private"}
-WATCH = {"exercise_name": "卧推", "weight_value": 35.5, "weight_unit": "kg", "repetitions": 8}
+WATCH = {"exercise_name": "卧推", "weight_value": 35.5, "weight_unit": "kg", "repetitions": 8,
+         "source": "lap_62", "vendor_exercise_code": 6}
 WORKOUT = {"source": "zepp", "workout_id": "w1", "started_at": "2026-04-01T02:00:00Z",
            "strength_details": {"strength_sets": [WATCH], "fetched_at": "2026-04-01T03:00:00Z"}}
 
@@ -73,7 +74,9 @@ def review(tmp_path, monkeypatch):
         assert params["start"] == params["end"] == DAY
         assert owner == "a" and params["family"] == "strength" and params["source"] == "zepp"
         return {"workouts": current, "total": len(current), "coverage": {"truncated": False}}
-    service = TrainingReview(files, lambda user: "account-" + user, workouts, query, "Asia/Shanghai")
+    service = TrainingReview(files, lambda user: "account-" + user, workouts, query, "Asia/Shanghai",
+                             movements=lambda _: {"movements": [{"name": "卧推"}], "custom_movements": []},
+                             zepp={6: ("卧推", "bench_press")}, revision="test")
     return service, files, current, calls
 
 

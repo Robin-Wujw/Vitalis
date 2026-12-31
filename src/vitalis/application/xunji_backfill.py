@@ -5,6 +5,8 @@ from collections import defaultdict
 from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
+from .exercise_crosswalk import is_rest_interval
+
 
 def watch_times(workout, day, zone):
     """Saved Zepp instants are UTC. Preserve elapsed time including rests."""
@@ -141,7 +143,13 @@ def preview_day(day: date, workouts: list[dict], existing: dict, crosswalk: dict
 
     problems, review = defaultdict(list), defaultdict(list)
     movements = []
+    rests = []
     for position, item in enumerate(sets, 1):
+        if is_rest_interval(item, crosswalk):
+            if type(item.get("order")) is not int or item["order"] != position:
+                problems["invalid_order"].append(position)
+            rests.append(position)
+            continue
         name = _target(item, crosswalk)
         mapping = crosswalk[item["vendor_exercise_code"]] if name else {}
         bodyweight = _self_weight(item, mapping)
@@ -162,6 +170,8 @@ def preview_day(day: date, workouts: list[dict], existing: dict, crosswalk: dict
         movements[-1]["sets"].append(dose)
     if problems:
         return _skip(next(iter(problems)), *_issues(problems, _PROBLEMS))
+    if not movements:
+        return _skip("rest_only", "只有组间休息，没有可录入的力量组")
     if len(movements) > 15 or any(len(movement["sets"]) > 20 for movement in movements):
         return _skip("limit_exceeded", "训记单场最多 15 个动作，每个动作最多 20 组")
     times = watch_times(workout, day, zone)
@@ -171,4 +181,7 @@ def preview_day(day: date, workouts: list[dict], existing: dict, crosswalk: dict
     envelope = {"confirmed": False, "include_full_data": True, "trains": [train]}
     if len(json.dumps(envelope, ensure_ascii=False).encode("utf-8")) > 256 * 1024:
         return _skip("limit_exceeded", "训记单次请求超过 256 KiB")
-    return {"state": "ready", "reason": "ready", "train": train, "issues": _issues(review, _REVIEW)}
+    issues = _issues(review, _REVIEW)
+    if rests:
+        issues.append(f"第{'、'.join(map(str, rests))}条为组间休息，保留整场用时，不录为力量组")
+    return {"state": "ready", "reason": "ready", "train": train, "issues": issues}

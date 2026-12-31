@@ -4,7 +4,8 @@ import json
 from collections import Counter
 from datetime import UTC, date, datetime
 
-from .exercise_crosswalk import build_crosswalk
+from .exercise_crosswalk import build_crosswalk, is_rest_interval
+from .exercise_suggestions import attach_suggestions
 from .xunji_backfill import preview_day, watch_times
 from .xunji_compare import compare_strength, order_candidates
 
@@ -61,6 +62,12 @@ class TrainingReview:
         if not user or user != binding["user"] or binding["account"] != self.account_for(user):
             raise XunjiError(404)
 
+    def poll_owner(self) -> tuple[str, str]:
+        with self.files.lock():
+            binding = self.files.binding()
+            self._check_owner(binding, binding["user"])
+            return binding["user"], binding["account"]
+
     def _directory(self, binding, day, rules):
         catalog = self.files.mapping_data(binding, "catalog")
         if not catalog or (datetime.now(UTC) - datetime.fromisoformat(catalog["fetched_at"])).total_seconds() >= 30:
@@ -68,13 +75,14 @@ class TrainingReview:
             self.files.save_mapping_data(binding, "catalog", catalog)
         entries = build_crosswalk(self.zepp, catalog["movements"], catalog["custom_movements"], rules,
                                   day=day.isoformat())
+        suggested = attach_suggestions(entries, catalog["movements"], catalog["custom_movements"])
         counts = Counter(entry["match"] for entry in entries)
         matched = sum(entry["xunji_name"] is not None for entry in entries)
         return {
             "revision": self.revision, "xunji_version": catalog.get("version"),
             "fetched_at": catalog["fetched_at"], "activity_day": day.isoformat(),
             "zepp_count": len(entries), "xunji_count": len(catalog["movements"]),
-            "matched": matched, "by_match": dict(counts),
+            "matched": matched, "suggested": suggested, "by_match": dict(counts),
             "coverage": matched / len(entries) if entries else None, "entries": entries,
         }
 
@@ -90,6 +98,7 @@ class TrainingReview:
                 row for row in result["entries"]
                 if str(row["code"]) == term or any(term in (row[k] or "").casefold()
                     for k in ("zepp_name", "xunji_name", "vitalis_id", "canonical_id"))
+                or any(term in name.casefold() for name in row.get("suggestions", ()))
             ]
         return result
 
@@ -98,9 +107,18 @@ class TrainingReview:
         if not isinstance(rules, list) or not rules or len(rules) > len(self.zepp):
             raise XunjiError(422)
         pending = {}
-        required = {"code", "zepp_name", "xunji_name"}
         for rule in rules:
-            if (not isinstance(rule, dict) or not required <= rule.keys() <= required | {"xunji_type", "zero_is_bodyweight"}
+            if not isinstance(rule, dict):
+                raise XunjiError(422)
+            if "rest_only" in rule:
+                if (rule.keys() != {"code", "zepp_name", "rest_only"} or rule.get("rest_only") is not True
+                        or type(rule["code"]) is not int or rule["code"] != 108
+                        or rule["zepp_name"] != "组间行走" or rule["code"] in pending):
+                    raise XunjiError(422)
+                pending[rule["code"]] = rule
+                continue
+            required = {"code", "zepp_name", "xunji_name"}
+            if (not required <= rule.keys() <= required | {"xunji_type", "zero_is_bodyweight"}
                     or "zero_is_bodyweight" in rule and type(rule["zero_is_bodyweight"]) is not bool
                     or type(rule["code"]) is not int or rule["code"] in pending
                     or any(not isinstance(rule[k], str) or not rule[k] or rule[k].strip() != rule[k]
@@ -114,7 +132,7 @@ class TrainingReview:
             merged = {r["code"]: r for r in old} | pending
             day = datetime.now(UTC).date()
             directory = self._directory(binding, day, list(merged.values()))
-            accepted = {row["code"] for row in directory["entries"] if row["match"] == "personal"}
+            accepted = {row["code"] for row in directory["entries"] if row["match"] in {"personal", "rest"}}
             if accepted != set(merged):
                 raise XunjiError(409)
             self._check_owner(binding, user)
@@ -171,20 +189,17 @@ class TrainingReview:
                                    sets=len(sets))
             if not sets:
                 return False if background else {**result, "state": "partial"}
-            marker = hashlib.sha256(json.dumps([workout["workout_id"], sets], sort_keys=True).encode()).hexdigest()
+            rules = self.files.mapping_data(binding, "rules") or []
+            signature = [workout["workout_id"], workout.get("started_at"), workout.get("ended_at"),
+                         workout.get("vendor_reported_sets"), sets, rules, self.revision]
+            marker = hashlib.sha256(json.dumps(signature, sort_keys=True, default=str).encode()).hexdigest()
             cached = self.files.cache(binding, day)
             if background and cached and cached["marker"] == marker:
                 return False
-            if cached and (datetime.now(UTC) - datetime.fromisoformat(cached["fetched_at"])).total_seconds() < 30:
-                if background:
-                    return False
-            else:
+            if not cached or (datetime.now(UTC) - datetime.fromisoformat(cached["fetched_at"])).total_seconds() >= 30:
                 data = self.query(binding["key"], day)
-                cached = _snapshot(data, day, marker)
-                self.files.save_cache(binding, cached)
+                cached = _snapshot(data, day, None)
             self._check_owner(binding, user)
-            if background:
-                return True
             result["xunji"] = {"source": "xunji", **{k: cached.get(k) for k in (
                 "count", "truncated", "started_at", "ended_at", "fetched_at")}}
             watch = watch_times(workout, day, self.zone)
@@ -195,19 +210,41 @@ class TrainingReview:
                     "xunji_elapsed": last - first, "xunji_minus_watch_start": first - watch["start"],
                     "xunji_minus_watch_end": last - watch["end"],
                 }
-            if cached["truncated"]:
-                return {**result, "state": "partial"}
-            if cached["count"] > 1:
-                return {**result, "state": "ambiguous"}
             movements = cached["movements"]
-            if cached["count"] == 1 and not any(m["sets"] for m in movements):
-                return {**result, "state": "partial"}
-            directory = self._directory(binding, day, self.files.mapping_data(binding, "rules") or [])
+            partial = cached["truncated"] or cached["count"] == 1 and not any(m["sets"] for m in movements)
+            if partial or cached["count"] > 1:
+                cached["marker"] = marker
+                self.files.save_cache(binding, cached)
+                return True if background else {**result, "state": "partial" if partial else "ambiguous"}
+            directory = self._directory(binding, day, rules)
             self._check_owner(binding, user)
-        crosswalk = {entry["code"]: entry for entry in directory.pop("entries")}
+            crosswalk = {entry["code"]: entry for entry in directory.pop("entries")}
+            if not cached["count"]:
+                cached["preview"] = preview_day(day, workouts, {**cached, "sessions": []}, crosswalk, zone=self.zone)
+            if cached["marker"] != marker:
+                cached["marker"] = marker
+                self.files.save_cache(binding, cached)
+            if background:
+                return True
+        rests = [s for s in sets if is_rest_interval(s, crosswalk)]
+        if rests:
+            result["watch"]["rest_intervals"] = [
+                {"order": s.get("order"), "code": s["vendor_exercise_code"], "name": s["exercise_name"],
+                 "duration_seconds": s.get("duration_seconds")} for s in rests
+            ]
+            sets = [s for s in sets if not is_rest_interval(s, crosswalk)]
+            result["watch"]["sets"] = len(sets)
+        unresolved = {}
+        for item in sets:
+            code = item.get("vendor_exercise_code")
+            if item.get("source") == "lap_62" and type(code) is int:
+                entry = crosswalk.get(code)
+                if (entry and entry["match"] in {"unmatched", "ambiguous"}
+                        and item.get("exercise_name") == entry["zepp_name"]):
+                    unresolved[code] = entry
+        result["needs_confirmation"] = list(unresolved.values())
         if not cached["count"]:
-            preview = preview_day(day, workouts, {**cached, "sessions": []}, crosswalk, zone=self.zone)
-            return {**result, "state": "no_data", "mapping": directory, "preview": preview}
+            return {**result, "state": "no_data", "mapping": directory, "preview": cached["preview"]}
         return {**result, "state": "ready", "mapping": directory,
                 **compare_strength(sets, movements, crosswalk=crosswalk),
                 "order_candidates": order_candidates(sets, movements)}

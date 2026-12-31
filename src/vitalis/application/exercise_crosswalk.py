@@ -21,7 +21,9 @@ REVIEWED_ALIASES: dict[str, str] = {
     "杠铃胯部推举": "杠铃臀冲",
     "壶铃甩摆": "壶铃甩",
     "TRX肱三头肌臂屈伸": "TRX-三头臂屈伸",
+    "TRX悬停反向飞鸟": "TRX-后束飞鸟",
     "上斜绳索飞鸟": "上斜绳索夹胸",
+    "绳索大飞鸟": "绳索夹胸",
     "史密斯机上斜卧推": "上斜史密斯机卧推",
     "史密斯机下斜卧推": "下斜史密斯机卧推",
     "俯卧两头起": "超人式",
@@ -34,6 +36,9 @@ REVIEWED_ALIASES: dict[str, str] = {
     "哑铃相扑深蹲": "哑铃相扑蹲",
     "早安式体前屈": "早安",
     "行进箭步蹲": "箭步走",
+    "狮身人面俯卧撑": "肘部俯卧撑",
+    "平板支撑转体": "扭转前平板支撑",
+    "弹力绳推胸": "弹力绳-前推",
     "哥萨克下蹲": "哥萨克深蹲",
     "反握引体向上": "反手引体向上",
     "死虫式": "死虫",
@@ -42,10 +47,13 @@ REVIEWED_ALIASES: dict[str, str] = {
     "曲杆弯举": "EZ杆二头弯举",
     "壶铃高脚杯深蹲": "壶铃杯式深蹲",
     "曲杆正手弯举": "EZ正手杠铃弯举",
+    "哑铃蜘蛛弯举": "俯卧上斜哑铃弯举",
     "仰卧屈膝扭转": "屈膝仰卧扭转",
     "弹力带深蹲": "弹力带-深蹲",
     "坐姿弹力带髋外展": "坐姿弹力带外展",
+    "仰卧雨刷器": "仰卧抬腿侧摆",
     "泡沫轴大腿后侧放松": "泡沫轴腘绳肌松解",
+    "杠铃蜘蛛弯举": "俯卧上斜杠铃弯举",
     "史密斯上斜卧推": "上斜史密斯机卧推",
     "弹力带辅助引体": "弹力带辅助引体向上",
     "阻力带深蹲": "弹力带-深蹲",
@@ -72,6 +80,16 @@ REVIEWED_ALIASES: dict[str, str] = {
 
 def _name(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
+
+
+def is_rest_interval(item: dict, crosswalk: dict[int, dict]) -> bool:
+    """A different source or changed label must never hide a recorded set."""
+    code = item.get("vendor_exercise_code")
+    if item.get("source") != "lap_62" or type(code) is not int or code != 108:
+        return False
+    entry = crosswalk.get(code)
+    return bool(entry and entry.get("match") == "rest" and entry.get("code") == code
+                and item.get("exercise_name") == entry.get("zepp_name") == "组间行走")
 
 
 def _names(entries: list[dict]) -> Counter[str]:
@@ -118,6 +136,9 @@ def build_crosswalk(
             if len(designated[code]) != 1:
                 return "ambiguous", None
             rule = designated[code][0]
+            if (code == 108 and name == rule.get("zepp_name") == "组间行走"
+                    and rule.get("rest_only") is True and "xunji_name" not in rule):
+                return "rest", None
             target = _name(rule.get("xunji_name"))
             match = "session" if rule.get("day") else "personal"
             if not target or _name(rule.get("zepp_name")) != name:

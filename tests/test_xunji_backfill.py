@@ -187,3 +187,14 @@ def test_size_limits_apply_after_adjacent_aliases_merge():
     skipped(preview_day(DAY, [workout(*records)], EMPTY, LINKS), "limit_exceeded")
     huge = {600: {**LINKS[600], "xunji_name": "甲" * 90000}}
     skipped(preview_day(DAY, [workout(observation())], EMPTY, huge), "limit_exceeded")
+
+
+def test_break_between_sets_never_creates_or_duplicates_a_training_set():
+    rest = {"source": "lap_62", "vendor_exercise_code": 108, "exercise_name": "组间行走"}
+    mapping = {**LINKS, 108: {"match": "rest", "code": 108, "zepp_name": "组间行走", "xunji_name": None}}
+    result = preview_day(DAY, [workout(observation(), rest, observation())], EMPTY, mapping)
+    m, = result["train"]["movements"]
+    assert len(m["sets"]) == 2 and any("休息" in issue for issue in result["issues"])
+    skipped(preview_day(DAY, [workout(rest)], EMPTY, mapping), "rest_only")
+    changed = dict(rest, exercise_name="其他")
+    skipped(preview_day(DAY, [workout(changed)], EMPTY, mapping), "unmapped_exercise")

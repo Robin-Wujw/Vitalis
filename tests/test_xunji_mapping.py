@@ -153,3 +153,63 @@ def test_reviewed_aliases_have_real_zepp_sources():
               if kind == LAP_62_NAMESPACE and entry.verification == "verified"}
     assert set(REVIEWED_ALIASES) <= labels
     assert all(target and target != source for source, target in REVIEWED_ALIASES.items())
+
+
+def test_rest_rule_keeps_provenance_but_never_counts_as_a_set(mapping):
+    service, _, sets, _ = mapping
+    service.zepp[108] = ("组间行走", None)
+    sets.insert(0, dict(watch(108, "组间行走", None, None), order=1, duration_seconds=40))
+    rule = {"code": 108, "zepp_name": "组间行走", "rest_only": True}
+    assert service.assign("a", [rule]) == 1
+    response = service.compare("a", DAY)
+    assert response["summary"]["watch_sets"] == 3
+    assert response["watch"]["sets"] == 3
+    assert response["watch"]["rest_intervals"] == [
+        {"order": 1, "name": "组间行走", "code": 108, "duration_seconds": 40}]
+    assert len(response["order_candidates"]["blocks"]) == 2
+    assert service.mappings("a", DAY, keyword="组间行走")["entries"][0]["match"] == "rest"
+    for invalid in (dict(rule, xunji_name="练习丙"), dict(rule, code=901, zepp_name="练习甲"),
+                    dict(rule, rest_only=False)):
+        with pytest.raises(XunjiError):
+            service.assign("a", [invalid])
+    sets[0]["source"] = "unverified"
+    assert service.compare("a", DAY)["summary"]["watch_sets"] == 4
+
+
+def test_background_prepares_an_encrypted_preview_without_sending(mapping):
+    service, files, _, _ = mapping
+    sample = dict(watch(902, "练习丙", weight=5), order=1)
+    exercise = {"workout_id": "test", "source": "zepp", "vendor_reported_sets": 1,
+                "started_at": "2026-03-14T07:00:00Z", "ended_at": "2026-03-14T08:00:00Z",
+                "strength_details": {"strength_sets": [sample]}}
+    service.workouts = lambda *a, **kw: {"total": 1, "workouts": [exercise], "coverage": {"truncated": False}}
+    service.query = lambda key, day: {"trains": [], "truncated": False}
+    assert service.poll_owner() == ("a", "account-a")
+    binding = files.binding()
+    cached = files.cache(binding, DAY)
+    cached["fetched_at"] = "2025-01-01T08:00:00+00:00"
+    files.save_cache(binding, cached)
+    assert service.prepare(DAY)
+    preview = files.cache(binding, DAY)["preview"]
+    assert preview["state"] == "ready" and "confirmed" not in preview["train"]
+    assert service.compare("a", DAY)["preview"] == preview
+    assert not service.prepare(DAY)
+    assert all("练习丙" not in p.read_text() for p in files.path.parent.iterdir())
+
+
+def test_mapping_directory_annotates_unmatched_but_never_automatically_uses_candidates(mapping, monkeypatch):
+    from vitalis.application.exercise_suggestions import REVIEWED_CHOICES
+    service = mapping[0]
+    monkeypatch.setitem(REVIEWED_CHOICES, "练习甲", ("练习丙",))
+    result = service.mappings("a", DAY, keyword="练习甲")
+    assert result["suggested"] == 1
+    first, = result["entries"]
+    assert first["suggestions"] == ["练习丙"] and first["xunji_name"] is None
+    assert first in service.mappings("a", DAY, keyword="练习丙")["entries"]
+    assert service.compare("a", DAY)["summary"]["paired"] == 1
+    binding = service.files.binding()
+    cached = service.files.cache(binding, DAY)
+    service.files.save_cache(binding, {**cached, "count": 0, "movements": []})
+    result = service.compare("a", DAY)
+    assert result["needs_confirmation"] == [first]
+    assert not result["preview"]["train"]

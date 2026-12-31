@@ -981,6 +981,17 @@ def dispatcher_job() -> int:
     return drained + analysis_drained + notification_drained + poll_drained
 
 
+def workout_poll_job() -> None:
+    from vitalis.adapters.zepp.workout_poll import poll_strength
+    from vitalis.bootstrap import get_connector, get_xunji_review
+
+    try:
+        count = poll_strength(get_xunji_review(), get_connector("zepp"), _utc_now())
+        log.info("Zepp strength poll complete, queued=%d", count)
+    except Exception as exc:
+        log.warning("Zepp strength poll unavailable type=%s", type(exc).__name__)
+
+
 def xunji_review_job() -> None:
     """Run separately from delivery. Never write to either training source."""
     from vitalis.application.xunji import XunjiError
@@ -988,7 +999,11 @@ def xunji_review_job() -> None:
     from vitalis.time import local_today
 
     try:
-        get_xunji_review().prepare(local_today())
+        review = get_xunji_review()
+        today = local_today()
+        review.prepare(today)
+        if settings.xunji_auto_refresh:
+            review.prepare(today - timedelta(days=1))
     except XunjiError as exc:
         log.warning("Xunji comparison unavailable status=%s", exc.status)
 
@@ -996,7 +1011,11 @@ def xunji_review_job() -> None:
 def start_scheduler() -> BackgroundScheduler:
     scheduler = BackgroundScheduler(timezone=settings.timezone)
     if settings.xunji_file and not settings.zepp_mock:
-        scheduler.add_job(xunji_review_job, IntervalTrigger(minutes=5, timezone=settings.timezone),
+        if settings.xunji_auto_refresh:
+            scheduler.add_job(workout_poll_job, IntervalTrigger(minutes=5, timezone=settings.timezone),
+                              id="workout_poll", max_instances=1, coalesce=True, next_run_time=_utc_now())
+        scheduler.add_job(xunji_review_job, IntervalTrigger(minutes=1 if settings.xunji_auto_refresh else 5,
+                                                           timezone=settings.timezone),
                           id="xunji_review", max_instances=1, coalesce=True)
     scheduler.add_job(
         nightly_sync_job,

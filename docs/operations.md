@@ -54,6 +54,7 @@ vitalis doctor
 | 任务 | 默认时间或间隔 | 可调参数 |
 | --- | --- | --- |
 | 夜间同步 | 02:00 | `SYNC_CRON_HOUR`、`SYNC_CRON_MINUTE` |
+| [训记训练刷新](reference/training.md#训记只读对照) | 每 5 分钟，默认关闭 | `VITALIS_XUNJI_AUTO_REFRESH`，须已连接真实账户 |
 | 同步、分析和投递分发 | 60 秒，最多 900 秒 | `SYNC_DISPATCHER_INTERVAL_SECONDS` |
 | 晨报检查 | 每分钟，快速探测 07:30～13:00 | `MORNING_WAKE_START_HOUR`、`MORNING_WAKE_START_MINUTE`、`MORNING_WAKE_END_HOUR`、`MORNING_WAKE_END_MINUTE`，结束须晚于开始 |
 | 常规睡眠探测 | 900 秒，快速阶段每人每天最多 22 次 | `MORNING_WAKE_POLL_INTERVAL_SECONDS`（60～1,200）、`MORNING_WAKE_MAX_PROBES` |
@@ -107,6 +108,8 @@ vitalis doctor
 仅 `VITALIS_REPORT_FEEDBACK_LINKS=true` 且配置 `VITALIS_PUBLIC_URL` 时，晨晚报附 36 小时有效的一次性链接。服务只保存令牌摘要。本人提交后才记录感觉、RPE、酸痛或标签，等待重算完成后再查新报告。自动匹配不能证明按计划完成。[状态文案](plan/feedback-record-status.md)和[手机验收](plan/feedback-tags.md)仍有待办。
 
 ## 数据流与训练明细
+
+启用训记训练刷新后，`workout_poll` 在 worker 启动时和之后每 5 分钟看一次运动摘要，只给绑定账户的变化日期创建 `workout_only` 任务。相同摘要已有任务在运行时跳过。明细迟到时，按相同变更最多排队三次，间隔至少 10 分钟。队列仍由现有分发器消费。日志仅记录排队数或错误类型。
 
 - `GET /api/data-status` 列预期间隔、观测年龄、`freshness`、近 7 天覆盖和 `workout_details` 的完整度与超限时刻。只有索引时另查归档下载和解码。
 - 每 30 分钟查周期流。超期时补最近两天，`stream_refetch_queued` 只作去重。超过预期间隔再 6 小时且距补拉至少 1 小时，仍停在同一观测则记录一次 `stream_stale`。本地午夜标记的次日上传日值按 48 小时。手动 HRV、分钟端点、训练、阈值及设备等按需流不告警。

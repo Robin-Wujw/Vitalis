@@ -32,7 +32,7 @@ description: Retrieve Vitalis facts, use bounded deterministic coaching tools, c
 | 具体训练步骤、解释减量 | 按需读完整 `report daily --day YYYY-MM-DD`；`query explain --day YYYY-MM-DD` 读真实触发事实与 `evidence_refs`。`query context` 的标题不是完整步骤，助手草案不用伪造系统证据。 |
 | 目标、偏好、近期安排 | 只补确实未知的 `query profile`、`query training-preferences`、`workouts`；已知目标、时间和限制不重复询问。 |
 | 完成了多少力量训练、同动作比较 | 使用下节 `strength-review`；需要原始组次再读力量明细。 |
-| 指定训练日的手表和训记对照 | `query xunji-comparison --day YYYY-MM-DD` 按个人规则及动作库核对时间和逐组记录。按需用 `query xunji-mappings --day YYYY-MM-DD --keyword 动作名` 查三端映射。试排不确认动作身份，补录预览未写入。只在用户要求时读取，不索取密钥或回写。 |
+| 指定训练日的手表和训记对照 | `query xunji-comparison --day YYYY-MM-DD` 按个人规则及动作库核对时间和逐组记录。按需用 `query xunji-mappings --day YYYY-MM-DD --keyword 动作名` 查三端映射。`needs_confirmation` 中的候选和试排不确认动作身份，组间休息不计力量组，补录预览未写入。只在用户要求时读取，不索取密钥或回写。 |
 | 近期跑步、比赛距离等效 | 使用跑步节的快照与 `race-equivalence`，不要把情景当实际预测。 |
 | 主观感觉与明确记录 | 讨论感受不写入；明确要求记录才用 `feedback`，不替用户猜评分。 |
 
